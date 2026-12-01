@@ -299,7 +299,6 @@ async def watch_replies(sc):
         .is_("client_replied_at", "null").gte("sent_at", since).execute().data or []
     if not rows:
         return
-    act = None
     for r in rows:
         cid = r["chat_id"]
         chat = await sc.get_chat(cid)
@@ -313,27 +312,16 @@ async def watch_replies(sc):
             _db().table("price_agent_log").update({"client_replied_at": after[0]["createdAt"],
                                                    "handoff_note": "менеджерка вже відповіла"}).eq("chat_id", cid).execute()
             continue
-        if act is None:
-            act = await active_managers(sc)
+        # Рішення власника 01.12.2026: чат НІКОМУ не передаємо — лишається менеджерці,
+        # на яку Sitniks розподілив його спочатку. Лише статус + повідомлення власнику.
         assigned = (chat.get("assignedManagerName") or r.get("assigned_manager") or "").strip()
-        on_shift = sorted(act.items(), key=lambda kv: kv[1], reverse=True)
-        names = [n for n, _ in on_shift]
-        if assigned and assigned in names:
-            target, note = assigned, "відповідальна на зміні — чат лишається їй"
-        elif names:
-            target, note = names[0], f"відповідальна {assigned or '—'} НЕ на зміні → передати тій, хто відповідала останньою"
-        else:
-            target, note = (assigned or "—"), "нікого не видно на зміні за 30 хв — чат лишається відповідальній"
+        target, note = (assigned or "—"), "лишається відповідальній"
         st_ok = await set_status(sc, cid, HANDOFF_STATUS)
         _db().table("price_agent_log").update({"client_replied_at": after[0]["createdAt"], "handoff_to": target,
                                                "handoff_note": note + ("" if st_ok else " (статус не встановлено)")}).eq("chat_id", cid).execute()
-        need_move = target != assigned
-        txt = (f"{'🔁 ПЕРЕДАЙ ЧАТ' if need_move else '🔥 Клієнтка відповіла агенту'} · Facebook\n"
-               f"👤 {r.get('client_name') or '—'}: «{(after[0].get('text') or '[вкладення]')[:200]}»\n"
-               f"Відповідальна в Sitniks: {assigned or '—'}\n"
-               + (f"➡️ Передати: {target} (на зміні, відповідала останньою)\n" if need_move else f"✅ {note}\n")
-               + f"На зміні зараз: {', '.join(names) or 'нікого не видно'}\n🔗 {sitniks_link(cid)}")
-        await notify_text(txt)
+        await notify_text(f"🔥 Клієнтка відповіла агенту · Facebook\n"
+                          f"👤 {r.get('client_name') or '—'}: «{(after[0].get('text') or '[вкладення]')[:200]}»\n"
+                          f"Чат у менеджерки: {target}\n🔗 {sitniks_link(cid)}")
         print(f"[price_agent] handoff {cid}: assigned={assigned} → {target} ({note})", flush=True)
         await asyncio.sleep(0.2)
 
