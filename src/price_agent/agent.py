@@ -58,8 +58,25 @@ def _ts(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
+_UID: dict = {}
+
+
 def is_mgr(m: dict) -> bool:
+    """Повідомлення НЕ від клієнтки. Надійно — за sentBy != userId чату (повідомлення,
+    надіслані через API агентом/автодотиском, приходять БЕЗ managerName)."""
+    uid = _UID.get("uid")
+    if uid and m.get("sentBy"):
+        return m.get("sentBy") != uid
     return bool((m.get("managerName") or "").strip())
+
+
+def is_human_mgr(m: dict) -> bool:
+    """Повідомлення живої менеджерки (з іменем), не агента."""
+    return bool((m.get("managerName") or "").strip())
+
+
+def bind_user(uid):
+    _UID["uid"] = uid
 
 
 def ad_message(msgs: list) -> Optional[dict]:
@@ -93,13 +110,15 @@ def extract_card(msgs: list) -> Optional[dict]:
     first_q = next((m for m in qs if PRICE_Q.search(m.get("text") or "")), None)
     if not first_q:
         return None
-    mg = [m for m in msgs if is_mgr(m) and m["createdAt"] > first_q["createdAt"]]
+    mg = [m for m in msgs if is_human_mgr(m) and m["createdAt"] > first_q["createdAt"]]
     if not mg:
         return None
     # перша відповідь менеджерки — послідовність до 3 хв від першого її повідомлення,
     # до першої репліки клієнтки
     t0 = _ts(mg[0]["createdAt"])
     nxt_client = next((m for m in msgs if not is_mgr(m) and m["createdAt"] > mg[0]["createdAt"]), None)
+    if any(not is_human_mgr(m) and is_mgr(m) and m["createdAt"] < mg[0]["createdAt"] for m in msgs):
+        return None  # чат, де першим відповів агент — не вчимося з нього
     seq = [m for m in mg if _ts(m["createdAt"]) - t0 <= timedelta(minutes=3)
            and (not nxt_client or m["createdAt"] < nxt_client["createdAt"])]
     items = []
@@ -248,6 +267,7 @@ class Agent:
 
     async def handle(self, sc, chat: dict, now: datetime, m: str):
         cid = chat["id"]
+        bind_user(chat.get("userId"))
         msgs = sorted([x for x in await sc.get_chat_messages(cid) if (x.get("messageScope") or "standard") == "standard"],
                       key=lambda x: x["createdAt"])
         ad = ad_message(msgs)
@@ -351,6 +371,7 @@ async def seed_cards(days: int = 3, save: bool = True):
             skip += 50
         for c in chats:
             msgs = sorted(await sc.get_chat_messages(c["id"]), key=lambda x: x["createdAt"])
+            bind_user(c.get("userId"))
             card = extract_card(msgs)
             if card:
                 found[ad_key(card["ad_title"])].append((card, c["id"]))
@@ -431,7 +452,7 @@ async def report_job():
         delays = []
         for r in A[-12:]:
             msgs = sorted(await sc.get_chat_messages(r["chat_id"]), key=lambda x: x["createdAt"])
-            mg = [x for x in msgs if is_mgr(x) and x["createdAt"] > r["detected_at"][:19]]
+            mg = [x for x in msgs if is_human_mgr(x) and x["createdAt"] > r["detected_at"][:19]]
             if mg:
                 d = (_ts(mg[0]["createdAt"]) - _ts(r["ad_at"])).total_seconds() / 60
                 delays.append(d)
