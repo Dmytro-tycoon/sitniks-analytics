@@ -186,6 +186,56 @@ def logged_ids(ids: list) -> set:
         return set()
 
 
+# ---------- копія переписки власнику (бот «Skin.One · Чернетки») ----------
+
+def sitniks_link(cid: str) -> str:
+    return f"https://web.sitniks.com/2341/chats/dialog/{cid}"
+
+
+def _tg_token() -> Optional[str]:
+    return os.getenv("SHADOW_BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN")
+
+
+def _tg_chat() -> Optional[str]:
+    return os.getenv("TELEGRAM_SHADOW_CHAT_ID") or os.getenv("TELEGRAM_LEADERSHIP_CHAT_ID")
+
+
+async def _tg(method: str, **data):
+    import httpx
+    tok, chat = _tg_token(), _tg_chat()
+    if not tok or not chat:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=20) as c:
+            await c.post(f"https://api.telegram.org/bot{tok}/{method}", data={"chat_id": chat, **data})
+    except Exception as e:  # noqa: BLE001
+        print(f"[price_agent] telegram {method} failed: {e}", flush=True)
+
+
+async def notify_text(text: str):
+    await _tg("sendMessage", text=text[:4000], disable_web_page_preview="true")
+
+
+async def notify_sent(chat: dict, ad_title: str, question: str, steps: list, ad_at: str, t_start: datetime, img_err):
+    sec = (t_start - _ts(ad_at)).total_seconds()
+    t = datetime.now(KYIV).strftime("%H:%M")
+    lines = [f"🤖 Агент відповів · Facebook · {t} (через {sec:.0f} с після звернення)",
+             f"👤 {chat.get('userName') or '—'}: «{question[:200]}»",
+             f"📣 реклама: {ad_title[:80]}", ""]
+    for st in steps:
+        if "img" in st:
+            lines.append("🖼 [фото картки]" + (" ⚠️ НЕ надіслано" if img_err else ""))
+        else:
+            lines.append("🤖 " + st["text"])
+    if img_err:
+        lines.append(f"\n⚠️ Фото не пройшло через API: {img_err[:150]}")
+    lines.append(f"\n🔗 {sitniks_link(chat['id'])}")
+    await notify_text("\n".join(lines))
+    imgs = [st["img"] for st in steps if "img" in st]
+    if imgs:
+        await _tg("sendPhoto", photo=imgs[0], caption="Фото з картки, яке отримала клієнтка" + (" (НЕ дійшло)" if img_err else ""))
+
+
 # ---------- основний цикл ----------
 
 class Agent:
@@ -237,15 +287,23 @@ class Agent:
                     if any(is_mgr(x) for x in fresh):
                         row.update(sent_ok=False, error="manager replied first")
                     else:
+                        t_start = datetime.now(pytz.utc)
+                        img_err = None
                         for s in steps:
                             if "img" in s:
-                                await sc.send_message(cid, "", attachments=[s["img"]])
+                                try:
+                                    await sc.send_message(cid, "", attachments=[s["img"]])
+                                except Exception as e:  # noqa: BLE001 — фото не пройшло: текст усе одно шлемо
+                                    img_err = str(e)[:200]
                             else:
                                 await sc.send_message(cid, s["text"])
                             await asyncio.sleep(1.2)
-                        row.update(sent_at=datetime.now(pytz.utc).isoformat(), sent_ok=True)
+                        row.update(sent_at=datetime.now(pytz.utc).isoformat(), sent_ok=True,
+                                   error=("img: " + img_err) if img_err else None)
+                        await notify_sent(chat, title, price_q, steps, ad["createdAt"], t_start, img_err)
                 except Exception as e:  # noqa: BLE001
                     row.update(sent_ok=False, error=str(e)[:300])
+                    await notify_text(f"⚠️ Агент «Ціна?»: не вдалося відповісти {chat.get('userName') or '—'} — {str(e)[:150]}\n{sitniks_link(cid)}")
         log_row(row)
         print(f"[price_agent] {m} grp={g} card={'yes' if card else 'NO'} sent={row['sent_ok']} {chat.get('userName')}: {price_q[:60]}", flush=True)
 
