@@ -37,6 +37,10 @@ from src.analyzer.order_status import is_countable_order  # noqa: E402
 from src.analyzer import repeat_clients  # noqa: E402
 
 KIEV = pytz.timezone("Europe/Kiev")
+# Ліди з нових чатів фіксуємо при першому підрахунку дня (користувач 01.12.2026): чати, перепризначені пізніше
+# на іншу менеджерку, не повинні зменшувати ліди (і піднімати конверсію/коефіцієнт). Файл поза репозиторієм.
+LEADS_FROZEN_PATH = Path(os.getenv("MGR_LEADS_FROZEN_PATH") or
+                         Path.home() / "Documents" / "sitniks-analytics" / "data" / "mgr_leads_frozen.json")
 SHEET_ID = "19RzfWqbF-SUA6-sBBj8vM4lJS5P33IJ9er3UBLpshgs"
 MOTIVATION = "Мотивація"
 MONTHS = {1: "Січень", 2: "Лютий", 3: "Березень", 4: "Квітень", 5: "Травень", 6: "Червень", 7: "Липень",
@@ -137,11 +141,15 @@ async def collect(day: date, exclude=(), order_day=None) -> dict:
     res = defaultdict(lambda: {**{ch: {"L": 0, "S": 0, "TO": 0.0} for ch in CHANNELS}, "rep": 0, "items": 0})
     active = set()
     new_ids = set()
+    chat_leads = defaultdict(lambda: {ch: 0 for ch in CHANNELS})
     for c in chats:
         new_ids.add(c["id"])
         m, ch = MANAGERS.get(c.get("assignedManagerName")), channel_of_chat(c)
         if m and ch:
-            res[m][ch]["L"] += 1
+            chat_leads[m][ch] += 1
+    for m, by_ch in frozen_chat_leads(day, chat_leads).items():
+        for ch, n in by_ch.items():
+            res[m][ch]["L"] += n
     for o in orders:
         m = MANAGERS.get(((o.get("responsible") or {}).get("user") or {}).get("fullname"))
         if not m:
@@ -163,6 +171,22 @@ async def collect(day: date, exclude=(), order_day=None) -> dict:
             res[m]["rep"] += repeat_clients.is_repeat(o, index)
             res[m]["items"] += sum(int(p.get("quantity") or 1) for p in o.get("products") or [])
     return {m: res[m] for m in BLOCKS if m in active}
+
+
+def frozen_chat_leads(day: date, computed) -> dict:
+    """Ліди з нових чатів дня: перший підрахунок зберігаємо у LEADS_FROZEN_PATH і далі беремо звідти.
+    Ліди із замовлень з діючих чатів рахуються наживо (вони йдуть за відповідальною замовлення й враховують exclude)."""
+    import json
+    try:
+        store = json.loads(LEADS_FROZEN_PATH.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        store = {}
+    key = day.isoformat()
+    if key not in store:
+        store[key] = {m: dict(v) for m, v in computed.items()}
+        LEADS_FROZEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+        LEADS_FROZEN_PATH.write_text(json.dumps(store, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+    return store[key]
 
 
 def confirm_day(o: dict) -> date:
