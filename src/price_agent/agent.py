@@ -260,6 +260,7 @@ async def notify_sent(chat: dict, ad_title: str, question: str, steps: list, ad_
 # поки: статус «🔥 Гарячий лід від Агента» + повідомлення власнику в «Чернетки».
 ACTIVE_MIN = 30
 HANDOFF_STATUS = os.getenv("AGENT_HANDOFF_STATUS") or "🔥 Гарячий лід від Агента"
+WORKING_STATUS = os.getenv("AGENT_WORKING_STATUS") or "🤖 В обробці Агентом"
 WATCH_HOURS = 12
 
 
@@ -287,6 +288,8 @@ async def active_managers(sc) -> dict:
 async def set_status(sc, cid: str, status: str) -> bool:
     try:
         r = await sc.client.patch(f"{sc.base_url}/chats/{cid}/status", headers=sc.headers, json={"status": status})
+        if r.status_code >= 300:
+            print(f"[price_agent] set_status {status} → {r.status_code} {r.text[:150]}", flush=True)
         return r.status_code < 300
     except Exception:  # noqa: BLE001
         return False
@@ -390,8 +393,10 @@ class Agent:
                             else:
                                 await sc.send_message(cid, s["text"])
                             await asyncio.sleep(1.2)
+                        st_ok = await set_status(sc, cid, WORKING_STATUS)
                         row.update(sent_at=datetime.now(pytz.utc).isoformat(), sent_ok=True,
-                                   error=("img: " + img_err) if img_err else None)
+                                   error="; ".join(x for x in [("img: " + img_err) if img_err else "",
+                                                               "" if st_ok else "status not set"] if x) or None)
                         await notify_sent(chat, title, price_q, steps, ad["createdAt"], t_start, img_err)
                 except Exception as e:  # noqa: BLE001
                     row.update(sent_ok=False, error=str(e)[:300])
@@ -482,6 +487,17 @@ async def run_loop():
         ag.cards = load_cards()
     print(f"[price_agent] started mode={m}, cards={len(ag.cards)}", flush=True)
     sc = SitniksClient()
+    if m == "live":
+        try:  # чатам, де агент уже відповів, а клієнтка мовчить — статус «В обробці Агентом»
+            since = (datetime.now(pytz.utc) - timedelta(hours=WATCH_HOURS)).isoformat()
+            for r in (_db().table("price_agent_log").select("chat_id").eq("sent_ok", True)
+                      .is_("client_replied_at", "null").gte("sent_at", since).execute().data or []):
+                ch = await sc.get_chat(r["chat_id"])
+                if (ch.get("status") or "") in ("Новый", "Новий", "Новій", "New"):
+                    ok = await set_status(sc, r["chat_id"], WORKING_STATUS)
+                    print(f"[price_agent] backfill status {r['chat_id']}: {ok}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[price_agent] backfill failed: {e}", flush=True)
     n_tick = 0
     try:
         while True:
