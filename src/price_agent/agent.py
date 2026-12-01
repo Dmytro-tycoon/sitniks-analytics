@@ -252,6 +252,92 @@ async def notify_sent(chat: dict, ad_title: str, question: str, steps: list, ad_
         await notify_text(f"⚠️ Фото не пройшло через API: {img_err[:150]}")
 
 
+# ---------- передача менеджерці, коли клієнтка відповіла агенту ----------
+# Правило власника (01.12.2026): чат лишається менеджерці, на яку Sitniks розподілив його
+# спочатку; якщо вона НЕ на зміні — передаємо тій, хто на зміні й відповідала останньою.
+# «На зміні» = відповідала клієнткам у Sitniks за останні ACTIVE_MIN хв.
+# Автоматична зміна відповідальної через API ще не підтверджена (PUT /chats/{id}) —
+# поки: статус «🔥 Гарячий лід від Агента» + повідомлення власнику в «Чернетки».
+ACTIVE_MIN = 30
+HANDOFF_STATUS = os.getenv("AGENT_HANDOFF_STATUS") or "🔥 Гарячий лід від Агента"
+WATCH_HOURS = 12
+
+
+async def active_managers(sc) -> dict:
+    """{менеджерка: час останньої відповіді} за останні ACTIVE_MIN хв (лише живі, з іменем)."""
+    now = datetime.now(pytz.utc)
+    r = await sc._get_with_retry(f"{sc.base_url}/chats", params={
+        "firstMessageStartDate": (now - timedelta(days=2)).isoformat(),
+        "firstMessageEndDate": now.isoformat(), "limit": 50})
+    chats = sorted(r.get("data") or [], key=lambda c: c.get("lastMessageCreatedAt") or "", reverse=True)[:20]
+    act: dict = {}
+    for c in chats:
+        if not c.get("lastMessageCreatedAt") or now - _ts(c["lastMessageCreatedAt"]) > timedelta(minutes=ACTIVE_MIN):
+            continue
+        for x in await sc.get_chat_messages(c["id"]):
+            n = (x.get("managerName") or "").strip()
+            if n and now - _ts(x["createdAt"]) <= timedelta(minutes=ACTIVE_MIN):
+                t = _ts(x["createdAt"])
+                if n not in act or t > act[n]:
+                    act[n] = t
+        await asyncio.sleep(0.15)
+    return act
+
+
+async def set_status(sc, cid: str, status: str) -> bool:
+    try:
+        r = await sc.client.patch(f"{sc.base_url}/chats/{cid}/status", headers=sc.headers, json={"status": status})
+        return r.status_code < 300
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def watch_replies(sc):
+    """Чати, де відповів агент: якщо клієнтка написала після агента — передаємо менеджерці."""
+    since = (datetime.now(pytz.utc) - timedelta(hours=WATCH_HOURS)).isoformat()
+    rows = _db().table("price_agent_log").select("*").eq("grp", "A").eq("sent_ok", True) \
+        .is_("client_replied_at", "null").gte("sent_at", since).execute().data or []
+    if not rows:
+        return
+    act = None
+    for r in rows:
+        cid = r["chat_id"]
+        chat = await sc.get_chat(cid)
+        bind_user(chat.get("userId"))
+        msgs = sorted(await sc.get_chat_messages(cid), key=lambda x: x["createdAt"])
+        after = [x for x in msgs if not is_mgr(x) and _ts(x["createdAt"]) > _ts(r["sent_at"])]
+        if not after:
+            continue
+        if any(is_human_mgr(x) and x["createdAt"] > after[0]["createdAt"] for x in msgs):
+            # менеджерка вже підхопила — просто фіксуємо
+            _db().table("price_agent_log").update({"client_replied_at": after[0]["createdAt"],
+                                                   "handoff_note": "менеджерка вже відповіла"}).eq("chat_id", cid).execute()
+            continue
+        if act is None:
+            act = await active_managers(sc)
+        assigned = (chat.get("assignedManagerName") or r.get("assigned_manager") or "").strip()
+        on_shift = sorted(act.items(), key=lambda kv: kv[1], reverse=True)
+        names = [n for n, _ in on_shift]
+        if assigned and assigned in names:
+            target, note = assigned, "відповідальна на зміні — чат лишається їй"
+        elif names:
+            target, note = names[0], f"відповідальна {assigned or '—'} НЕ на зміні → передати тій, хто відповідала останньою"
+        else:
+            target, note = (assigned or "—"), "нікого не видно на зміні за 30 хв — чат лишається відповідальній"
+        st_ok = await set_status(sc, cid, HANDOFF_STATUS)
+        _db().table("price_agent_log").update({"client_replied_at": after[0]["createdAt"], "handoff_to": target,
+                                               "handoff_note": note + ("" if st_ok else " (статус не встановлено)")}).eq("chat_id", cid).execute()
+        need_move = target != assigned
+        txt = (f"{'🔁 ПЕРЕДАЙ ЧАТ' if need_move else '🔥 Клієнтка відповіла агенту'} · Facebook\n"
+               f"👤 {r.get('client_name') or '—'}: «{(after[0].get('text') or '[вкладення]')[:200]}»\n"
+               f"Відповідальна в Sitniks: {assigned or '—'}\n"
+               + (f"➡️ Передати: {target} (на зміні, відповідала останньою)\n" if need_move else f"✅ {note}\n")
+               + f"На зміні зараз: {', '.join(names) or 'нікого не видно'}\n🔗 {sitniks_link(cid)}")
+        await notify_text(txt)
+        print(f"[price_agent] handoff {cid}: assigned={assigned} → {target} ({note})", flush=True)
+        await asyncio.sleep(0.2)
+
+
 # ---------- основний цикл ----------
 
 class Agent:
@@ -292,6 +378,7 @@ class Agent:
         card = self.cards.get(ad_key(title))
         g = group_of(cid)
         row = {"chat_id": cid, "mode": m, "grp": g, "ad_title": title, "client_name": chat.get("userName"),
+               "assigned_manager": chat.get("assignedManagerName"),
                "client_text": price_q[:500], "card_found": bool(card), "reply": None,
                "ad_at": ad["createdAt"], "detected_at": now.isoformat(), "sent_at": None, "sent_ok": None, "error": None}
         if g == "A" and card:
@@ -407,6 +494,7 @@ async def run_loop():
         ag.cards = load_cards()
     print(f"[price_agent] started mode={m}, cards={len(ag.cards)}", flush=True)
     sc = SitniksClient()
+    n_tick = 0
     try:
         while True:
             global _RELOAD
@@ -420,6 +508,12 @@ async def run_loop():
                 except Exception as e:  # noqa: BLE001
                     print(f"[price_agent] tick failed: {e}", flush=True)
                     await asyncio.sleep(20)
+                n_tick += 1
+                if m == "live" and n_tick % 6 == 0:
+                    try:
+                        await watch_replies(sc)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"[price_agent] watch failed: {e}", flush=True)
             await asyncio.sleep(POLL_SEC)
     finally:
         await sc.close()
