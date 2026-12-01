@@ -1,0 +1,417 @@
+"""Агент «Ціна?» для Facebook (пілот з 01.12.2026, погоджено з власником).
+
+Правила (власник 01.12.2026):
+- лише Facebook; лише НОВІ чати з реклами, де клієнтка питає ціну (питання йде ПІСЛЯ
+  службового повідомлення з назвою реклами, яке Sitniks показує першим);
+- відповідає одразу, лише 08:00–23:00 Київ; уночі нічого;
+- відповідь = «Вітаю 🤍» + картка товару (текст з цінами + фото) + питання з вибором;
+  картку агент бере з ОСТАННЬОЇ відповіді менеджерки на питання про ціну з тієї ж реклами
+  (таблиця price_agent_cards) — якщо картки немає, не відповідає (чат менеджерці);
+- менеджерка вже відповіла — агент мовчить;
+- A/B: група A — агент, група B — контроль (як зараз, менеджерки);
+- режими PRICE_AGENT_MODE: off | shadow (за замовчуванням: нічого не надсилає, журнал +
+  звіт власнику) | live (надсилає групі A).
+
+Без вебхука: кожні POLL_SEC секунд ОДИН запит /chats (лише нові Facebook-чати за 20 хв),
+повідомлення тягнемо лише для чатів, що ще чекають рішення.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import re
+from datetime import datetime, timedelta
+from typing import Optional
+
+import pytz
+
+KYIV = pytz.timezone("Europe/Kiev")
+POLL_SEC = 10
+HOURS = (8, 23)              # [з, до) за Києвом
+NEW_CHAT_WINDOW_MIN = 20     # які чати вважаємо «новими» для опитування
+WAIT_QUESTION_MIN = 4        # скільки чекаємо питання після назви реклами
+GREETING = "Вітаю 🤍"
+Q_DECANT = "Бажаєте спробувати менший обʼєм чи відразу повний? 🙂"
+Q_SINGLE = "Хочете, підкажу, чи підійде цей засіб саме вашій шкірі? 🙂"
+Q_COMBO = "Бажаєте спробувати обидва засоби чи почнемо з одного? 🙂"
+
+PRICE_Q = re.compile(r"ц[іiи]н|вартіст|вартує|скільки\s+кошту|скiльки|сколько|стоимост|прайс|почому|по\s+чому|price", re.I)
+PRICE_IN_TEXT = re.compile(r"\d[\d\s.,]*\s*(грн|₴|uah)", re.I)
+ML = re.compile(r"(\d+)\s*(мл|ml)", re.I)
+
+
+def mode() -> str:
+    m = (os.getenv("PRICE_AGENT_MODE") or "shadow").strip().lower()
+    return m if m in ("off", "shadow", "live") else "shadow"
+
+
+def group_of(chat_id: str) -> str:
+    return "A" if int(hashlib.sha1(("pa:" + chat_id).encode()).hexdigest(), 16) % 2 == 0 else "B"
+
+
+def ad_key(title: str) -> str:
+    return re.sub(r"\s+", " ", (title or "")).strip().lower()
+
+
+def _ts(s: str) -> datetime:
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def is_mgr(m: dict) -> bool:
+    return bool((m.get("managerName") or "").strip())
+
+
+def ad_message(msgs: list) -> Optional[dict]:
+    for m in msgs:
+        if not is_mgr(m) and (m.get("adInfo") or {}).get("adTitle"):
+            return m
+    return None
+
+
+def client_questions(msgs: list, ad_msg: dict) -> list:
+    """Тексти клієнтки після службового повідомлення з назвою реклами."""
+    out = []
+    for m in msgs:
+        if is_mgr(m) or m is ad_msg or m["createdAt"] < ad_msg["createdAt"]:
+            continue
+        t = (m.get("text") or "").strip()
+        if t and ad_key(t) != ad_key(ad_msg["adInfo"]["adTitle"]):
+            out.append(t)
+    return out
+
+
+# ---------- картки: вчимося з відповідей менеджерок ----------
+
+def extract_card(msgs: list) -> Optional[dict]:
+    """З чату, де клієнтка спитала ціну, а менеджерка відповіла карткою, дістаємо картку:
+    послідовність текстів/фото менеджерки до питання-закінчення. None — якщо це не картка."""
+    ad = ad_message(msgs)
+    if not ad:
+        return None
+    qs = [m for m in msgs if not is_mgr(m) and m is not ad and m["createdAt"] >= ad["createdAt"]]
+    first_q = next((m for m in qs if PRICE_Q.search(m.get("text") or "")), None)
+    if not first_q:
+        return None
+    mg = [m for m in msgs if is_mgr(m) and m["createdAt"] > first_q["createdAt"]]
+    if not mg:
+        return None
+    # перша відповідь менеджерки — послідовність до 3 хв від першого її повідомлення,
+    # до першої репліки клієнтки
+    t0 = _ts(mg[0]["createdAt"])
+    nxt_client = next((m for m in msgs if not is_mgr(m) and m["createdAt"] > mg[0]["createdAt"]), None)
+    seq = [m for m in mg if _ts(m["createdAt"]) - t0 <= timedelta(minutes=3)
+           and (not nxt_client or m["createdAt"] < nxt_client["createdAt"])]
+    items = []
+    for m in seq:
+        t = (m.get("text") or "").strip()
+        url = (m.get("attachmentUrl") or "").strip()
+        if url and not t:
+            items.append({"img": url})
+        elif t:
+            if len(t) < 200 and t.rstrip().endswith(("?", "?)", "?🙂", "? 🙂", "?😊", "? 😊")) and not PRICE_IN_TEXT.search(t):
+                continue  # питання-закінчення менеджерки — замінимо своїм
+            if len(t) < 40 and re.match(r"^\s*(вітаю|добр)", t, re.I):
+                continue  # коротке привітання — додаємо своє
+            if len(t) < 300 and not PRICE_IN_TEXT.search(t):
+                continue  # відповідь на інше питання клієнтки (вік, застосування) — не частина картки
+            items.append({"text": t})
+    if not any(PRICE_IN_TEXT.search(i.get("text", "")) for i in items):
+        return None
+    texts = [i["text"] for i in items if "text" in i]
+    vols = {int(v) for t in texts for v, _ in ML.findall(t)}
+    n_products = sum(1 for t in texts if PRICE_IN_TEXT.search(t) and len(t) > 150)
+    if n_products >= 2 or "комбо" in ad_key(ad["adInfo"]["adTitle"]):
+        kind = "combo"
+    elif len(vols) >= 2:
+        kind = "decant"
+    else:
+        kind = "single"
+    return {"ad_title": ad["adInfo"]["adTitle"], "items": items, "kind": kind,
+            "manager": seq[0].get("managerName"), "card_at": seq[0]["createdAt"]}
+
+
+def question_for(kind: str) -> str:
+    return {"combo": Q_COMBO, "decant": Q_DECANT}.get(kind, Q_SINGLE)
+
+
+def build_reply(card: dict) -> list:
+    """Список кроків для відправки: [{'text':..}|{'img':..}]."""
+    first = (card["items"][0].get("text") or "") if card["items"] else ""
+    steps = [] if re.match(r"^\s*вітаю", first, re.I) else [{"text": GREETING}]
+    return steps + card["items"] + [{"text": question_for(card["kind"])}]
+
+
+# ---------- Supabase (analytics) ----------
+
+def _db():
+    from src.database.supabase_client import get_client
+    return get_client()
+
+
+def load_cards() -> dict:
+    try:
+        rows = _db().table("price_agent_cards").select("*").execute().data or []
+        return {r["ad_key"]: r for r in rows}
+    except Exception as e:  # noqa: BLE001
+        print(f"[price_agent] load_cards failed: {e}", flush=True)
+        return {}
+
+
+def save_card(card: dict, chat_id: str):
+    row = {"ad_key": ad_key(card["ad_title"]), "ad_title": card["ad_title"], "items": card["items"],
+           "kind": card["kind"], "source_chat": chat_id, "manager": card.get("manager"),
+           "card_at": card["card_at"], "updated_at": datetime.now(pytz.utc).isoformat()}
+    try:
+        _db().table("price_agent_cards").upsert(row, on_conflict="ad_key").execute()
+    except Exception as e:  # noqa: BLE001
+        print(f"[price_agent] save_card failed: {e}", flush=True)
+    return row
+
+
+def log_row(row: dict):
+    try:
+        _db().table("price_agent_log").upsert(row, on_conflict="chat_id").execute()
+    except Exception as e:  # noqa: BLE001
+        print(f"[price_agent] log failed: {e}", flush=True)
+
+
+def logged_ids(ids: list) -> set:
+    if not ids:
+        return set()
+    try:
+        res = _db().table("price_agent_log").select("chat_id").in_("chat_id", ids).execute()
+        return {r["chat_id"] for r in (res.data or [])}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+# ---------- основний цикл ----------
+
+class Agent:
+    def __init__(self):
+        self.cards = load_cards()
+        self.done: set = set()      # chat_id, по яких рішення ухвалене
+        self.stats = {"checked": 0, "price": 0}
+
+    async def learn(self, sc, chat_id: str, msgs: list):
+        """Живе навчання вимкнене: картки оновлює seed_cards (найчастіша картка за 3 дні),
+        щоб одна нетипова відповідь менеджерки не змінила картку."""
+        return
+
+    async def handle(self, sc, chat: dict, now: datetime, m: str):
+        cid = chat["id"]
+        msgs = sorted([x for x in await sc.get_chat_messages(cid) if (x.get("messageScope") or "standard") == "standard"],
+                      key=lambda x: x["createdAt"])
+        ad = ad_message(msgs)
+        if not ad:
+            self.done.add(cid)  # не з реклами — не наша справа
+            return
+        if any(is_mgr(x) for x in msgs):
+            await self.learn(sc, cid, msgs)   # менеджерка вже відповіла — вчимося з її картки
+            self.done.add(cid)
+            return
+        qs = client_questions(msgs, ad)
+        price_q = next((q for q in qs if PRICE_Q.search(q)), None)
+        if not price_q:
+            if qs and now - _ts(ad["createdAt"]) > timedelta(minutes=WAIT_QUESTION_MIN):
+                self.done.add(cid)  # написала щось інше («Хочу Догляд!» тощо) — менеджерці
+            elif now - _ts(ad["createdAt"]) > timedelta(minutes=NEW_CHAT_WINDOW_MIN):
+                self.done.add(cid)
+            return
+        self.done.add(cid)
+        self.stats["price"] += 1
+        title = ad["adInfo"]["adTitle"]
+        card = self.cards.get(ad_key(title))
+        g = group_of(cid)
+        row = {"chat_id": cid, "mode": m, "grp": g, "ad_title": title, "client_name": chat.get("userName"),
+               "client_text": price_q[:500], "card_found": bool(card), "reply": None,
+               "ad_at": ad["createdAt"], "detected_at": now.isoformat(), "sent_at": None, "sent_ok": None, "error": None}
+        if g == "A" and card:
+            steps = build_reply(card)
+            row["reply"] = steps
+            if m == "live":
+                try:
+                    # остання перевірка: менеджерка могла відповісти, поки ми готувались
+                    fresh = await sc.get_chat_messages(cid)
+                    if any(is_mgr(x) for x in fresh):
+                        row.update(sent_ok=False, error="manager replied first")
+                    else:
+                        for s in steps:
+                            if "img" in s:
+                                await sc.send_message(cid, "", attachments=[s["img"]])
+                            else:
+                                await sc.send_message(cid, s["text"])
+                            await asyncio.sleep(1.2)
+                        row.update(sent_at=datetime.now(pytz.utc).isoformat(), sent_ok=True)
+                except Exception as e:  # noqa: BLE001
+                    row.update(sent_ok=False, error=str(e)[:300])
+        log_row(row)
+        print(f"[price_agent] {m} grp={g} card={'yes' if card else 'NO'} sent={row['sent_ok']} {chat.get('userName')}: {price_q[:60]}", flush=True)
+
+    async def tick(self, sc, m: str):
+        now = datetime.now(pytz.utc)
+        r = await sc._get_with_retry(f"{sc.base_url}/chats", params={
+            "initialSource": "facebook",
+            "firstMessageStartDate": (now - timedelta(minutes=NEW_CHAT_WINDOW_MIN)).isoformat(),
+            "firstMessageEndDate": (now + timedelta(minutes=1)).isoformat(),
+            "limit": 50})
+        chats = [c for c in (r.get("data") or []) if c["id"] not in self.done]
+        if not chats:
+            return
+        known = logged_ids([c["id"] for c in chats])
+        self.done |= known
+        for c in chats:
+            if c["id"] in known:
+                continue
+            self.stats["checked"] += 1
+            try:
+                await self.handle(sc, c, now, m)
+            except Exception as e:  # noqa: BLE001
+                print(f"[price_agent] handle {c['id']} failed: {e}", flush=True)
+            await asyncio.sleep(0.2)
+        if len(self.done) > 20000:
+            self.done = set(list(self.done)[-5000:])
+
+
+async def seed_cards(days: int = 3, save: bool = True):
+    """Щодня 07:30 (і при старті, якщо карток немає): для кожної реклами — НАЙЧАСТІША картка,
+    якою менеджерки відповідали на питання про ціну за останні days днів."""
+    from collections import Counter, defaultdict
+    from src.sitniks.client import SitniksClient
+    sc = SitniksClient()
+    found = defaultdict(list)
+    n = 0
+    try:
+        now = datetime.now(pytz.utc)
+        chats, skip = [], 0
+        while True:
+            r = await sc._get_with_retry(f"{sc.base_url}/chats", params={
+                "initialSource": "facebook", "firstMessageStartDate": (now - timedelta(days=days)).isoformat(),
+                "firstMessageEndDate": now.isoformat(), "limit": 50, "skip": skip})
+            d = r.get("data") or []
+            chats += d
+            if len(d) < 50:
+                break
+            skip += 50
+        for c in chats:
+            msgs = sorted(await sc.get_chat_messages(c["id"]), key=lambda x: x["createdAt"])
+            card = extract_card(msgs)
+            if card:
+                found[ad_key(card["ad_title"])].append((card, c["id"]))
+            n += 1
+            await asyncio.sleep(0.15)
+    finally:
+        await sc.close()
+    cards = {}
+    for k, lst in found.items():
+        sig = lambda cd: tuple((i.get("text") or i.get("img") or "").strip() for i in cd["items"])
+        cnt = Counter(sig(cd) for cd, _ in lst)
+        best_sig, best_n = cnt.most_common(1)[0]
+        cd, cid = max(((cd, cid) for cd, cid in lst if sig(cd) == best_sig), key=lambda x: x[0]["card_at"])
+        kinds = Counter(x["kind"] for x, _ in lst if sig(x) == best_sig)
+        cd["kind"] = kinds.most_common(1)[0][0]
+        cd["support"] = f"{best_n}/{len(lst)}"
+        cards[k] = save_card(cd, cid) if save else cd
+        print(f"[price_agent] card: {cd['ad_title'][:60]} kind={cd['kind']} support={best_n}/{len(lst)}", flush=True)
+    print(f"[price_agent] seed_cards: scanned {n} chats, cards={len(cards)}", flush=True)
+    return cards
+
+
+async def run_loop():
+    """Фонова задача в main.py: опитування кожні POLL_SEC з 08:00 до 23:00 Київ."""
+    from src.sitniks.client import SitniksClient
+    m = mode()
+    if m == "off":
+        print("[price_agent] off", flush=True)
+        return
+    ag = Agent()
+    if not ag.cards:
+        await seed_cards()
+        ag.cards = load_cards()
+    print(f"[price_agent] started mode={m}, cards={len(ag.cards)}", flush=True)
+    sc = SitniksClient()
+    try:
+        while True:
+            global _RELOAD
+            if _RELOAD:
+                ag.cards = load_cards()
+                _RELOAD = False
+            h = datetime.now(KYIV).hour
+            if HOURS[0] <= h < HOURS[1]:
+                try:
+                    await ag.tick(sc, m)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[price_agent] tick failed: {e}", flush=True)
+                    await asyncio.sleep(20)
+            await asyncio.sleep(POLL_SEC)
+    finally:
+        await sc.close()
+
+
+# ---------- звіт власнику ----------
+
+async def report_job():
+    """Тіньовий/бойовий звіт: агентські чати за сьогодні — що агент надіслав би (або надіслав)
+    і що реально відповіла менеджерка та як швидко."""
+    from src.sitniks.client import SitniksClient
+    from src.config import settings
+    from src.telegram_bot.bot import bot
+    m = mode()
+    if m == "off":
+        return
+    day0 = datetime.now(KYIV).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = _db().table("price_agent_log").select("*").gte("detected_at", day0.astimezone(pytz.utc).isoformat()) \
+        .order("detected_at").execute().data or []
+    if not rows:
+        return
+    sc = SitniksClient()
+    lines = []
+    try:
+        A = [r for r in rows if r["grp"] == "A"]
+        B = [r for r in rows if r["grp"] == "B"]
+        nocard = [r for r in rows if not r["card_found"]]
+        head = ("🟢 Агент «Ціна?» (Facebook)" if m == "live" else "👻 Агент «Ціна?» Facebook — тіньовий режим (нічого НЕ надіслано)")
+        lines.append(f"{head} · {datetime.now(KYIV):%d.%m %H:%M}\nПитань про ціну сьогодні: {len(rows)} · агент A: {len(A)} · контроль B: {len(B)} · без картки: {len(nocard)}")
+        delays = []
+        for r in A[-12:]:
+            msgs = sorted(await sc.get_chat_messages(r["chat_id"]), key=lambda x: x["createdAt"])
+            mg = [x for x in msgs if is_mgr(x) and x["createdAt"] > r["detected_at"][:19]]
+            if mg:
+                d = (_ts(mg[0]["createdAt"]) - _ts(r["ad_at"])).total_seconds() / 60
+                delays.append(d)
+                real = next(((x.get("text") or "")[:70] for x in mg if len((x.get("text") or "")) > 20), "[картка/фото]")
+                mline = f"менеджерка через {d:.0f} хв: «{real}…»"
+            else:
+                mline = "менеджерка ще не відповіла"
+            if r["reply"]:
+                q = r["reply"][-1].get("text", "")
+                n_img = sum(1 for s in r["reply"] if "img" in s)
+                verb = "надіслав" if r.get("sent_ok") else ("помилка: " + (r.get("error") or "") if r.get("sent_ok") is False else "надіслав би")
+                lines.append(f"\n• {r['client_name'] or '—'}: «{r['client_text'][:50]}»\n  агент {verb}: картка ({len(r['reply']) - 2} повід., фото {n_img}) + «{q}»\n  {mline}")
+            else:
+                lines.append(f"\n• {r['client_name'] or '—'}: «{r['client_text'][:50]}» — картки для реклами немає\n  {mline}")
+            await asyncio.sleep(0.2)
+        if delays:
+            delays.sort()
+            lines.append(f"\nМенеджерки на ці питання відповідали за медіану {delays[len(delays)//2]:.0f} хв (агент — ~10–20 с).")
+        if nocard:
+            lines.append("\nНемає картки для реклами: " + "; ".join(sorted({(r['ad_title'] or '')[:45] for r in nocard})))
+    finally:
+        await sc.close()
+    chat = settings.TELEGRAM_SHADOW_CHAT_ID or settings.TELEGRAM_LEADERSHIP_CHAT_ID
+    text = "\n".join(lines)
+    for i in range(0, len(text), 3900):
+        await bot.send_message(chat, text[i:i + 3900])
+
+
+async def refresh_cards_job():
+    """Щоденне оновлення карток (07:30) — живий цикл підхопить їх через reload."""
+    try:
+        await seed_cards()
+        global _RELOAD
+        _RELOAD = True
+    except Exception as e:  # noqa: BLE001
+        print(f"[price_agent] refresh_cards failed: {e}", flush=True)
+
+_RELOAD = False

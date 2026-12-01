@@ -19,6 +19,10 @@ async def main():
     # Web-сервер для Sitniks webhooks (в фоні)
     asyncio.create_task(run_web())
 
+    # Агент «Ціна?» для Facebook (PRICE_AGENT_MODE: off | shadow | live) — опитування кожні 10 с
+    from src.price_agent.agent import run_loop as price_agent_loop
+    asyncio.create_task(price_agent_loop())
+
     # Запускаємо боти паралельно
     print("Telegram bots starting...")
     tasks = [dp.start_polling(bot)]
