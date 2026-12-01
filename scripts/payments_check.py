@@ -73,16 +73,18 @@ def surname(full: str) -> str:
     return skel(parts[0]) if parts else ""
 
 
-def name_match(client: str, payer: str, purpose: str = "") -> bool:
+def name_match(client: str, payer: str, purpose: str = "", strict: bool = False) -> bool:
     """Прізвище платника (перше слово у виписці) ≈ будь-якому слову з ПІБ клієнта (у Sitniks порядок довільний).
     Запасний варіант: прізвище клієнта (≥5 літер) трапляється в призначенні платежу («крем_чепак маряна»)."""
     payer = re.sub(r"^(ФОП|ТОВ)\s+", "", (payer or "").strip(), flags=re.I)
     ps = surname(payer)
     tokens = [skel(t) for t in re.split(r"[\s,.]+", client or "") if len(skel(t)) >= 3]
     # схожість цілих слів (≥0.85): «Олексюк» ≠ «Олександра», «Козлова» ≠ «Корольова» (0.80), але «Хапайло» ≈ «Харайло» (0.86)
-    if len(ps) >= 3 and any(t == ps or (min(len(t), len(ps)) >= 5 and SequenceMatcher(None, t, ps).ratio() >= 0.85)
+    if len(ps) >= 3 and any(t == ps or (not strict and min(len(t), len(ps)) >= 5 and SequenceMatcher(None, t, ps).ratio() >= 0.85)
                             for t in tokens):
         return True
+    if strict:  # лише точний збіг прізвища (без схожості й без пошуку в призначенні)
+        return False
     if not purpose or payer != purpose:  # запасний варіант лише коли ПІБ платника не вдалося виділити
         return False
     sp = skel(purpose)
@@ -161,6 +163,7 @@ def match(orders, payments, extended=frozenset()):
                              else abs((pay["date"] - rec["day"]).days) <= MAX_DAYS)
     close = lambda rec, pay: abs(pay["amount"] - rec["expected"]) <= TOLERANCE and near(rec, pay)
     by_phone = lambda rec, pay: pay["phone"] and pay["phone"] == phone9(rec["phone"]) and close(rec, pay)
+    by_name_exact = lambda rec, pay: name_match(rec["client"], pay["payer"], pay["purpose"], strict=True) and close(rec, pay)
     by_name = lambda rec, pay: name_match(rec["client"], pay["payer"], pay["purpose"]) and close(rec, pay)
     name_only = lambda rec, pay: near(rec, pay) and (name_match(rec["client"], pay["payer"], pay["purpose"])
                                                       or (pay["phone"] and pay["phone"] == phone9(rec["phone"])))
@@ -193,7 +196,8 @@ def match(orders, payments, extended=frozenset()):
         return rest
 
     left = todo
-    for pred, bucket in ((by_phone, "ok"), (by_name, "ok")):
+    # точне прізвище раніше за схоже: «Римарчук»/«Макарчук» ≈ «Марчук» (0.86) крали чужі платежі (30.11)
+    for pred, bucket in ((by_phone, "ok"), (by_name_exact, "ok"), (by_name, "ok")):
         left = assign(left, pred, bucket)
     left = split(left)
     left = assign(left, name_only, "sum_diff")
