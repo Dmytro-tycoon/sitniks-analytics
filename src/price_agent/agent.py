@@ -217,23 +217,20 @@ async def notify_text(text: str):
 
 
 async def notify_sent(chat: dict, ad_title: str, question: str, steps: list, ad_at: str, t_start: datetime, img_err):
+    """Копія переписки в «Чернетки» — тими самими окремими повідомленнями, що отримала клієнтка."""
     sec = (t_start - _ts(ad_at)).total_seconds()
     t = datetime.now(KYIV).strftime("%H:%M")
-    lines = [f"🤖 Агент відповів · Facebook · {t} (через {sec:.0f} с після звернення)",
-             f"👤 {chat.get('userName') or '—'}: «{question[:200]}»",
-             f"📣 реклама: {ad_title[:80]}", ""]
+    await notify_text(f"🤖 Агент відповів · Facebook · {t} (через {sec:.0f} с після звернення)\n"
+                      f"👤 {chat.get('userName') or '—'}: «{question[:200]}»\n"
+                      f"📣 реклама: {ad_title[:80]}\n🔗 {sitniks_link(chat['id'])}")
     for st in steps:
         if "img" in st:
-            lines.append("🖼 [фото картки]" + (" ⚠️ НЕ надіслано" if img_err else ""))
+            await _tg("sendPhoto", photo=st["img"], caption="⚠️ фото НЕ дійшло до клієнтки" if img_err else "")
         else:
-            lines.append("🤖 " + st["text"])
+            await notify_text(st["text"])
+        await asyncio.sleep(0.4)
     if img_err:
-        lines.append(f"\n⚠️ Фото не пройшло через API: {img_err[:150]}")
-    lines.append(f"\n🔗 {sitniks_link(chat['id'])}")
-    await notify_text("\n".join(lines))
-    imgs = [st["img"] for st in steps if "img" in st]
-    if imgs:
-        await _tg("sendPhoto", photo=imgs[0], caption="Фото з картки, яке отримала клієнтка" + (" (НЕ дійшло)" if img_err else ""))
+        await notify_text(f"⚠️ Фото не пройшло через API: {img_err[:150]}")
 
 
 # ---------- основний цикл ----------
