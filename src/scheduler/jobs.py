@@ -132,6 +132,16 @@ def setup_scheduler() -> AsyncIOScheduler:
                           id="price_agent_report_15", replace_existing=True, misfire_grace_time=30 * 60)
         scheduler.add_job(price_agent_report, CronTrigger(hour="23", minute=5, timezone=KIEV_TZ),
                           id="price_agent_report_23", replace_existing=True, misfire_grace_time=30 * 60)
+    # «Як вам догляд?» після отримання посилки (з 03.12.2026). AFTER_DELIVERY_MODE: off | shadow | live.
+    # Ранковий слот 11:00–13:00 (наступного дня), вечірній 19:00–19:30 (якщо вікно IG закривається).
+    from src.followup.after_delivery import after_delivery_job, after_delivery_watch_job, mode as ad_mode
+    if ad_mode() != "off":
+        scheduler.add_job(after_delivery_job, CronTrigger(hour="11,12", minute="0,30", timezone=KIEV_TZ),
+                          id="after_delivery_morning", replace_existing=True, misfire_grace_time=20 * 60)
+        scheduler.add_job(after_delivery_job, CronTrigger(hour="19", minute="0,20", timezone=KIEV_TZ),
+                          id="after_delivery_evening", replace_existing=True, misfire_grace_time=8 * 60)
+        scheduler.add_job(after_delivery_watch_job, CronTrigger(hour="8-22", minute="*/15", timezone=KIEV_TZ),
+                          id="after_delivery_watch", replace_existing=True, misfire_grace_time=10 * 60)
     # daily_ads_sheet_job більше НЕ окремим cron — write_daily_sums_to_sheet
     # тепер викликається інлайн наприкінці send_daily_ads_report (05:20),
     # щоб уникнути конкуренції за Sitniks API rate-limit.
