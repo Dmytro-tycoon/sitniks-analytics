@@ -224,6 +224,68 @@ def _is_client(m: dict, uid) -> bool:
     return not m.get("managerName")
 
 
+# ---------- замовлення без чату: шукаємо існуючий чат Viber / Telegram (рішення власника 03.12) ----------
+
+WINDOW_SOURCES = {"instagram", "facebook"}   # лише тут діє ~6-денне вікно
+STAFF = ("кокшаров", "тумаш", "чернявськ", "кириченк")  # замовлення співробітниць не чіпаємо
+
+
+def _digits(s) -> str:
+    return re.sub(r"\D", "", s or "")
+
+
+def _name_tokens(s) -> set:
+    s = (s or "").lower().replace("ʼ", "'").replace("’", "'")
+    return set(re.findall(r"[a-zа-яіїєґ']{2,}", s))
+
+
+async def load_private_chats(sc) -> dict:
+    """{"viber": {phone9: [chat]}, "tg": [chat]} — усі чати Viber Private і Telegram Private."""
+    out = {"viber": {}, "tg": []}
+    for src in ("viber_private", "telegram_private"):
+        skip = 0
+        while True:
+            r = await sc._get_with_retry(f"{sc.base_url}/chats", params={"initialSource": src, "limit": 50, "skip": skip})
+            d = r.get("data") or []
+            for c in d:
+                if src == "viber_private":
+                    for f in ("userNickName", "userName"):
+                        ph = _digits(c.get(f))
+                        if len(ph) >= 9:
+                            out["viber"].setdefault(ph[-9:], []).append(c)
+                            break
+                else:
+                    out["tg"].append(c)
+            if len(d) < 50:
+                break
+            skip += 50
+    return out
+
+
+async def find_chat(sc, o: dict, idx: dict) -> tuple:
+    """→ (chat_id, match) для замовлення без chatId; (None, причина) якщо не знайшли."""
+    cl = o.get("client") or {}
+    ph = _digits(cl.get("phone"))[-9:]
+    vib = idx["viber"].get(ph) if len(ph) == 9 else None
+    if vib:
+        best = max(vib, key=lambda c: c.get("lastMessageCreatedAt") or "")
+        return best["id"], "viber:phone"
+    nt = _name_tokens(cl.get("fullname"))
+    if len(nt) < 2:
+        return None, "немає чату (коротке ім'я)"
+    cand = [c for c in idx["tg"] if len(nt & _name_tokens(c.get("userName"))) >= 2]
+    if len(cand) != 1:
+        return None, ("немає чату" if not cand else "кілька чатів Telegram з таким ім'ям")
+    # перевірка: у чаті є повідомлення менеджерки в дні цього замовлення
+    created = _ts(o.get("createdAt"))
+    if created:
+        msgs = await sc.get_chat_messages(cand[0]["id"])
+        if any(m.get("managerName") and m.get("createdAt")
+               and created - timedelta(days=1) <= _ts(m["createdAt"]) <= created + timedelta(days=4) for m in msgs):
+            return cand[0]["id"], "telegram:name"
+    return None, "Telegram за іменем не підтвердився"
+
+
 async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = False,
               max_sends: int = MAX_SENDS_PER_RUN, only_order: Optional[str] = None) -> dict:
     from src.sitniks.client import SitniksClient
@@ -241,7 +303,9 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
         for o in orders:
             d = o.get("delivery") or {}
             st = ((o.get("status") or {}).get("title") or "").lower()
-            if not o.get("chatId") or not d.get("billOfLading") or any(w in st for w in CANCEL_WORDS):
+            if not d.get("billOfLading") or any(w in st for w in CANCEL_WORDS):
+                continue
+            if any(w in ((o.get("client") or {}).get("fullname") or "").lower() for w in STAFF):
                 continue
             if str(d.get("trackingStatusId") or "") not in RECEIVED_CODES:
                 continue
@@ -252,6 +316,7 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
         cand = [o for o in cand if str(o["id"]) not in done]
         np = await np_receipts([(o["delivery"]["billOfLading"], (o.get("client") or {}).get("phone")) for o in cand])
         recent = recent_chat_ids(REPEAT_DAYS)
+        idx = None
         seen_chats: set = set()
         sent = 0
         for o in cand:
@@ -262,12 +327,19 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
             if now - received > timedelta(days=3):
                 continue  # старі отримання (до запуску) не чіпаємо
             stats["received"] += 1
-            cid = o["chatId"]
+            cid, match = o.get("chatId"), "order"
+            if not cid:
+                if idx is None:
+                    idx = await load_private_chats(sc)
+                try:
+                    cid, match = await find_chat(sc, o, idx)
+                except Exception as e:  # noqa: BLE001
+                    cid, match = None, f"пошук чату: {type(e).__name__}"
             base = {
                 "order_id": str(o["id"]), "order_number": str(o.get("orderNumber") or ""), "chat_id": cid,
                 "mode": m, "client_name": (o.get("client") or {}).get("fullname"),
                 "manager": ((o.get("responsible") or {}).get("user") or {}).get("fullname"),
-                "ttn": ttn, "received_at": received.isoformat(),
+                "ttn": ttn, "received_at": received.isoformat(), "chat_match": match,
             }
 
             def final(reason: str, **kw):
@@ -277,6 +349,12 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
                 if not dry:
                     log_row(row)
 
+            if not cid:
+                if match.startswith("пошук чату"):
+                    stats["errors"].append(f"№{base['order_number']}: {match}")
+                else:
+                    final(match)   # чат не знайшли — логуємо, щоб не шукати повторно
+                continue
             if cid in seen_chats or cid in recent:
                 final("цьому чату вже писали")
                 continue
@@ -302,7 +380,8 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
                    for x in msgs if x.get("createdAt")):
                 final("менеджерка вже питала «як вам»")
                 continue
-            slot, why = plan_slot(received, client_last, now)
+            window_last = client_last if base["source"] in WINDOW_SOURCES else None  # Viber/Telegram — без вікна
+            slot, why = plan_slot(received, window_last, now)
             if slot is None:
                 stats["reasons"][why] = stats["reasons"].get(why, 0) + 1
                 if why in ("ранкове вікно пропущено", "вечірнє вікно пропущено", "вікно Instagram закриється раніше"):
@@ -341,7 +420,8 @@ def report_text(stats: dict, now: datetime) -> str:
     lines = [f"{head} · {t}", f"Надіслано/в черзі: {len(stats['A'])} · контроль: {len(stats['B'])}"]
     for r in stats["A"]:
         verb = "✅" if r.get("sent_ok") else ("⚠️ помилка" if r.get("sent_ok") is False else "надіслав би")
-        lines.append(f"• {verb} {r['client_name'] or '—'} · №{r['order_number']} · {r.get('source') or ''} · {sitniks_link(r['chat_id'])}")
+        how = " (знайдено за телефоном)" if r.get("chat_match") == "viber:phone" else (" (знайдено за іменем)" if r.get("chat_match") == "telegram:name" else "")
+        lines.append(f"• {verb} {r['client_name'] or '—'} · №{r['order_number']} · {r.get('source') or ''}{how} · {sitniks_link(r['chat_id'])}")
     if stats["B"]:
         lines.append("Контроль (не пишемо): " + ", ".join((r["client_name"] or "—") for r in stats["B"]))
     if stats["errors"]:

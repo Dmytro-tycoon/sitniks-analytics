@@ -42,3 +42,21 @@ def test_slots():
     cl = k(2026, 12, 3, 23) - timedelta(days=6) + timedelta(minutes=60)  # дедлайн 23:00 3.12
     assert plan_slot(rec, cl, k(2026, 12, 3, 19, 5))[0] == "evening"
     assert plan_slot(rec, cl, k(2026, 12, 4, 11, 30))[0] is None
+
+
+def test_private_chat_lookup():
+    import asyncio
+    from src.followup.after_delivery import find_chat
+    idx = {"viber": {"671234567": [{"id": "v1", "lastMessageCreatedAt": "2026-12-01T10:00:00Z"}]},
+           "tg": [{"id": "t1", "userName": "Олена Коваль"}]}
+
+    class SC:
+        async def get_chat_messages(self, cid):
+            return [{"managerName": "Даша", "createdAt": "2026-12-01T12:00:00Z"}]
+
+    o1 = {"client": {"phone": "+380671234567", "fullname": "Хтось Інший"}, "createdAt": "2026-12-01T09:00:00Z"}
+    assert asyncio.run(find_chat(SC(), o1, idx)) == ("v1", "viber:phone")
+    o2 = {"client": {"phone": "+380500000000", "fullname": "Коваль Олена"}, "createdAt": "2026-12-01T09:00:00Z"}
+    assert asyncio.run(find_chat(SC(), o2, idx)) == ("t1", "telegram:name")
+    o3 = {"client": {"phone": "+380500000000", "fullname": "Коваль Олена"}, "createdAt": "2026-11-01T09:00:00Z"}
+    assert asyncio.run(find_chat(SC(), o3, idx))[0] is None  # менеджерка не писала в дні замовлення
