@@ -2,6 +2,7 @@
 
   python scripts/managers_sheet.py create 2026-11      # створити вкладку «Листопад 26» (каркас + формули)
   python scripts/managers_sheet.py motivation          # таблиці коефіцієнтів FB і сайту на «Мотивація»
+  python scripts/managers_sheet.py scale2              # нова шкала IG/FB з AGENT_FROM (агент «Ціна?», 03.12.2026)
   python scripts/managers_sheet.py 2026-11-02 [--write]  # порахувати день (без --write лише друк)
 
 Винагорода за день = 3% × (ТО Instagram × К_Instagram + ТО Facebook × К_Facebook + ТО Сайт × К_Сайт),
@@ -61,6 +62,17 @@ COEF_COLS = {"Instagram": ("C", "D"), "Facebook": ("G", "H"), "Сайт": ("K", 
 NEW_TABLES = {  # погоджено 30.10.2026 (сайт змінено 08.11.2026: план 60% → 55%); Instagram — чинна таблиця B1:D8
     "Facebook": ("F", 0.08, [(0.12, 1.3), (0.10, 1.1), (0.08, 1), (0.06, 0.85), (0.04, 0.75), (0, 0.7)]),
     "Сайт": ("J", 0.55, [(0.70, 1.3), (0.62, 1.1), (0.55, 1), (0.45, 0.85), (0.35, 0.75), (0, 0.7)]),  # 08.11
+}
+
+# Агент «Ціна?» (рішення власника 03.12.2026, варіант Б): з 04.12 чат, де на «ціна» відповів лише агент,
+# а клієнтка після його відповіді більше не писала, — НЕ лід менеджерки. Щоб винагорода лишилась на рівні,
+# з цього дня Instagram і Facebook рахуються за новою шкалою (пороги ×≈1,5; модель на листопаді: 70 120 → 70 595 ₴).
+# Шкалу звірити на реальних даних 14.12.2026.
+AGENT_FROM = date(2026, 12, 4)
+COEF_COLS_V2 = {"Instagram": ("O", "P"), "Facebook": ("S", "T"), "Сайт": ("K", "L")}
+V2_TABLES = {
+    "Instagram": ("N", 0.37, [(0.43, 1.3), (0.40, 1.1), (0.37, 1), (0.33, 0.85), (0.28, 0.75), (0, 0.7)]),
+    "Facebook": ("R", 0.12, [(0.18, 1.3), (0.15, 1.1), (0.12, 1), (0.09, 0.85), (0.06, 0.75), (0, 0.7)]),
 }
 
 # ─── Розмітка блоку менеджерки (рядки відносно початку блоку, 0-based) ─────────
@@ -135,6 +147,7 @@ async def collect(day: date, exclude=(), order_day=None) -> dict:
         for cid in {o.get("chatId") for o in orders if o.get("chatId")}:
             chat_of[cid] = await s.get_chat(cid)
             await asyncio.sleep(0.2)
+        agent_only = await agent_only_chats(s, chats) if day >= AGENT_FROM else set()
     finally:
         await s.close()
     index = repeat_clients.load_index()
@@ -145,7 +158,7 @@ async def collect(day: date, exclude=(), order_day=None) -> dict:
     for c in chats:
         new_ids.add(c["id"])
         m, ch = MANAGERS.get(c.get("assignedManagerName")), channel_of_chat(c)
-        if m and ch:
+        if m and ch and c["id"] not in agent_only:
             chat_leads[m][ch] += 1
     for m, by_ch in frozen_chat_leads(day, chat_leads).items():
         for ch, n in by_ch.items():
@@ -160,7 +173,7 @@ async def collect(day: date, exclude=(), order_day=None) -> dict:
         if SITE_PREFIX in (o.get("managerComment") or ""):
             ch, lead = "Сайт", chat_ch == "Сайт" and cid not in new_ids
         elif chat_ch:
-            ch, lead = chat_ch, cid not in new_ids
+            ch, lead = chat_ch, cid not in new_ids or cid in agent_only
         else:  # без чату / «косметолог онлайн» / інші джерела — як замовлення Instagram
             ch, lead = "Instagram", True
         res[m][ch]["L"] += lead
@@ -171,6 +184,41 @@ async def collect(day: date, exclude=(), order_day=None) -> dict:
             res[m]["rep"] += repeat_clients.is_repeat(o, index)
             res[m]["items"] += sum(int(p.get("quantity") or 1) for p in o.get("products") or [])
     return {m: res[m] for m in BLOCKS if m in active}
+
+
+async def agent_only_chats(s, chats) -> set:
+    """Нові чати дня, де на «ціна» відповів агент і клієнтка після його відповіді НЕ писала (на момент підрахунку).
+    Джерело — price_agent_log (Supabase аналітики): sent_ok і sent_at; повідомлення клієнтки = sentBy == userId чату."""
+    ids = [c["id"] for c in chats]
+    if not ids:
+        return set()
+    from src.database.supabase_client import get_client
+    rows = []
+    for i in range(0, len(ids), 100):
+        rows += get_client().table("price_agent_log").select("chat_id,sent_at,source").eq("sent_ok", True) \
+            .in_("chat_id", ids[i:i + 100]).execute().data or []
+    by_id = {c["id"]: c for c in chats}
+    out, replied = set(), 0
+    for r in rows:
+        if not r.get("sent_at"):
+            continue
+        from dateutil.parser import isoparse
+        sent = isoparse(r["sent_at"])
+        uid = (by_id.get(r["chat_id"]) or {}).get("userId")
+        msgs = await s.get_chat_messages(r["chat_id"])
+        await asyncio.sleep(0.2)
+
+        def from_client(m):
+            return m.get("sentBy") == uid if uid and m.get("sentBy") else not (m.get("managerName") or "").strip()
+        if any(from_client(m) and m.get("createdAt")
+               and isoparse(m["createdAt"]) > sent + timedelta(seconds=5)
+               for m in msgs):
+            replied += 1
+        else:
+            out.add(r["chat_id"])
+    print(f"  агент «Ціна?»: відповів у {len(rows)} нових чатах, клієнтка писала далі в {replied}, "
+          f"не лід менеджерки — {len(out)}", flush=True)
+    return out
 
 
 def frozen_chat_leads(day: date, computed) -> dict:
@@ -247,8 +295,8 @@ def _rgb(h):
     return {"red": int(h[0:2], 16) / 255, "green": int(h[2:4], 16) / 255, "blue": int(h[4:6], 16) / 255}
 
 
-def _coef_formula(ch, conv_ref, l_ref, s_ref):
-    f, k = COEF_COLS[ch]
+def _coef_formula(ch, conv_ref, l_ref, s_ref, v2=False):
+    f, k = (COEF_COLS_V2 if v2 else COEF_COLS)[ch]
     parts = ";".join(f"{conv_ref}>={MOTIVATION}!${f}${r};{MOTIVATION}!${k}${r}" for r in range(3, 9))
     return f'=IF(OR(N({l_ref})>0;N({s_ref})>0);IFS({parts};TRUE;{MOTIVATION}!${k}$8);"")'
 
@@ -308,7 +356,9 @@ def create_month(year, month):
                 grid[h + CONV][ci] = f'=IF(N({lr})>0;{sr}/{lr};IF(N({sr})>0;1;""))'
             for ci in day_cols:
                 c = col(ci)
-                grid[h + COEF][ci] = _coef_formula(ch, f"{c}{R(h + CONV)}", f"{c}{R(h + L)}", f"{c}{R(h + S)}")
+                dn = cols[ci - 4][1]
+                v2 = bool(dn) and date(year, month, dn) >= AGENT_FROM
+                grid[h + COEF][ci] = _coef_formula(ch, f"{c}{R(h + CONV)}", f"{c}{R(h + L)}", f"{c}{R(h + S)}", v2)
         grid[R_TOTAL][1] = "Разом"
         for rel, label in ((T_TO, "ТО всього, грн."), (T_S, "Продажі всього, к-сть"),
                            (T_REP, "Продажі повторних, к-сть"), (T_REP_PCT, "% повторних продажів"),
@@ -428,6 +478,47 @@ def setup_motivation():
     print("Таблиці Facebook і Сайт записано на «Мотивація»")
 
 
+def setup_scale_v2(year=AGENT_FROM.year, month=AGENT_FROM.month):
+    """Нова шкала IG (N1:P8) і FB (R1:T8) на «Мотивація» + переписує формули коефіцієнта IG/FB
+    у вкладці місяця для днів від AGENT_FROM (старі дні й місяці лишаються на старій шкалі)."""
+    svc = _svc()
+    data = []
+    for ch, (c0, plan, rows) in V2_TABLES.items():
+        vals = [[f"{ch} з {AGENT_FROM:%d.%m.%Y} (агент «Ціна?»)", "", ""], ["План", "Факт", "Коефіцієнт"]]
+        vals += [[plan, th, k] for th, k in rows]
+        data.append({"range": f"'{MOTIVATION}'!{c0}1", "values": vals})
+    tab = tab_name(year, month)
+    cols = month_columns(year, month)
+    names = [r[0] if r else "" for r in svc.values().get(spreadsheetId=SHEET_ID,
+                                                          range=f"'{tab}'!A1:A{BLOCK_H * len(BLOCKS)}").execute().get("values", [])]
+    for m in BLOCKS:
+        top = names.index(m) - R_NAME + 1
+        for ch in ("Instagram", "Facebook"):
+            h = top + CH_ROW[ch]
+            for i, (t, dn) in enumerate(cols):
+                if t != "day" or not dn or date(year, month, dn) < AGENT_FROM:
+                    continue
+                c = col(4 + i)
+                data.append({"range": f"'{tab}'!{c}{h + COEF}", "values": [[_coef_formula(
+                    ch, f"{c}{h + CONV}", f"{c}{h + L}", f"{c}{h + S}", v2=True)]]})
+    svc.values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "USER_ENTERED", "data": data}).execute()
+    sid = next(x["properties"]["sheetId"] for x in svc.get(spreadsheetId=SHEET_ID, fields="sheets.properties")
+               .execute()["sheets"] if x["properties"]["title"] == MOTIVATION)
+    req = []
+    for c0, _, _ in V2_TABLES.values():
+        ci = ord(c0) - 65
+        req.append({"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 2, "endRowIndex": 8,
+                                             "startColumnIndex": ci, "endColumnIndex": ci + 2},
+                                   "cell": {"userEnteredFormat": {"numberFormat": {"type": "PERCENT", "pattern": "0%"}}},
+                                   "fields": "userEnteredFormat.numberFormat"}})
+        req.append({"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": 2,
+                                             "startColumnIndex": ci, "endColumnIndex": ci + 3},
+                                   "cell": {"userEnteredFormat": {"textFormat": {"bold": True}}},
+                                   "fields": "userEnteredFormat.textFormat.bold"}})
+    svc.batchUpdate(spreadsheetId=SHEET_ID, body={"requests": req}).execute()
+    print(f"Нова шкала записана на «Мотивація» (N1:P8, R1:T8); формули «{tab}» з {AGENT_FROM:%d.%m} переведено")
+
+
 def show(day, data):
     print(f"Менеджерки {day:%d.%m}:")
     if not data:
@@ -448,6 +539,8 @@ if __name__ == "__main__":
         create_month(y, mth)
     elif args[:1] == ["motivation"]:
         setup_motivation()
+    elif args[:1] == ["scale2"]:
+        setup_scale_v2()
     else:
         d = date.fromisoformat(args[0])
         res = asyncio.run(collect(d))
