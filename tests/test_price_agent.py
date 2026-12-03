@@ -38,3 +38,9 @@ if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):
             f(); print("ok", n)
+
+
+def test_set_question():
+    from src.price_agent.agent import question_for, Q_SET, Q_SINGLE
+    assert question_for("single", "USOLAB K-SET з вітаміном K") == Q_SET
+    assert question_for("single", "💚 USOLAB K Cream") == Q_SINGLE

@@ -151,6 +151,8 @@ def extract_card(msgs: list) -> Optional[dict]:
             items.append({"text": t})
     if not any(PRICE_IN_TEXT.search(i.get("text", "")) for i in items):
         return None
+    if sum(len(i.get("text", "")) for i in items) < 150 and not any("img" in i for i in items):
+        return None  # лише «Ціна … грн» без опису/фото — замало для автовідповіді
     texts = [i["text"] for i in items if "text" in i]
     vols = {int(v) for t in texts for v, _ in ML.findall(t)}
     n_products = sum(1 for t in texts if PRICE_IN_TEXT.search(t) and len(t) > 150)
@@ -164,7 +166,13 @@ def extract_card(msgs: list) -> Optional[dict]:
             "manager": seq[0].get("managerName"), "card_at": seq[0]["createdAt"]}
 
 
-def question_for(kind: str) -> str:
+Q_SET = "Хочете, підкажу, чи підійде цей набір саме вашій шкірі? 🙂"
+IS_SET = re.compile(r"набір|набор|\bset\b|k-set|\bkit\b", re.I)
+
+
+def question_for(kind: str, title: str = "") -> str:
+    if kind == "single" and IS_SET.search(title or ""):
+        return Q_SET
     return {"combo": Q_COMBO, "decant": Q_DECANT}.get(kind, Q_SINGLE)
 
 
@@ -172,7 +180,7 @@ def build_reply(card: dict) -> list:
     """Список кроків для відправки: [{'text':..}|{'img':..}]."""
     first = (card["items"][0].get("text") or "") if card["items"] else ""
     steps = [] if re.match(r"^\s*вітаю", first, re.I) else [{"text": GREETING}]
-    return steps + card["items"] + [{"text": question_for(card["kind"])}]
+    return steps + card["items"] + [{"text": question_for(card["kind"], card.get("ad_title", ""))}]
 
 
 # ---------- Supabase (analytics) ----------
