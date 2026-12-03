@@ -55,8 +55,16 @@ def mode() -> str:
     return m if m in ("off", "shadow", "live") else "shadow"
 
 
+def control_pct() -> int:
+    """Частка контрольної групи B (агент не відповідає). Рішення власника 03.12.2026: 0 — відповідаємо всім."""
+    try:
+        return max(0, min(100, int(os.getenv("PRICE_AGENT_CONTROL_PCT", "0"))))
+    except ValueError:
+        return 0
+
+
 def group_of(chat_id: str) -> str:
-    return "A" if int(hashlib.sha1(("pa:" + chat_id).encode()).hexdigest(), 16) % 2 == 0 else "B"
+    return "B" if int(hashlib.sha1(("pa:" + chat_id).encode()).hexdigest(), 16) % 100 < control_pct() else "A"
 
 
 def ad_key(title: str) -> str:
