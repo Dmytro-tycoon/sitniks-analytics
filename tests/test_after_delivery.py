@@ -60,3 +60,17 @@ def test_private_chat_lookup():
     assert asyncio.run(find_chat(SC(), o2, idx)) == ("t1", "telegram:name")
     o3 = {"client": {"phone": "+380500000000", "fullname": "Коваль Олена"}, "createdAt": "2026-11-01T09:00:00Z"}
     assert asyncio.run(find_chat(SC(), o3, idx))[0] is None  # менеджерка не писала в дні замовлення
+
+    # телефон у тексті листування Telegram
+    idx2 = {"viber": {}, "tg": [{"id": "t2", "userName": "Ника", "lastMessageCreatedAt": "2026-12-02T10:00:00Z"},
+                                {"id": "t3", "userName": "Інна", "lastMessageCreatedAt": "2026-10-02T10:00:00Z"}]}
+
+    class SC2:
+        async def get_chat_messages(self, cid):
+            return {"t2": [{"text": "Мій номер 093 111 22 33", "createdAt": "2026-12-01T11:00:00Z"}],
+                    "t3": [{"text": "0931112233", "createdAt": "2026-10-01T11:00:00Z"}]}[cid]
+
+    o4 = {"client": {"phone": "+380931112233", "fullname": "Вероніка"}, "createdAt": "2026-12-01T12:00:00Z"}
+    assert asyncio.run(find_chat(SC2(), o4, idx2)) == ("t2", "telegram:phone-in-chat")
+    o5 = {"client": {"phone": "+380931112233", "fullname": "Вероніка"}, "createdAt": "2026-12-20T12:00:00Z"}
+    assert asyncio.run(find_chat(SC2(), o5, idx2))[0] is None  # поза вікном дат

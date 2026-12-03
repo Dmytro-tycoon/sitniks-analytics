@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import re
@@ -271,19 +272,45 @@ async def find_chat(sc, o: dict, idx: dict) -> tuple:
         best = max(vib, key=lambda c: c.get("lastMessageCreatedAt") or "")
         return best["id"], "viber:phone"
     nt = _name_tokens(cl.get("fullname"))
-    if len(nt) < 2:
-        return None, "немає чату (коротке ім'я)"
-    cand = [c for c in idx["tg"] if len(nt & _name_tokens(c.get("userName"))) >= 2]
-    if len(cand) != 1:
-        return None, ("немає чату" if not cand else "кілька чатів Telegram з таким ім'ям")
-    # перевірка: у чаті є повідомлення менеджерки в дні цього замовлення
     created = _ts(o.get("createdAt"))
-    if created:
-        msgs = await sc.get_chat_messages(cand[0]["id"])
-        if any(m.get("managerName") and m.get("createdAt")
-               and created - timedelta(days=1) <= _ts(m["createdAt"]) <= created + timedelta(days=4) for m in msgs):
-            return cand[0]["id"], "telegram:name"
-    return None, "Telegram за іменем не підтвердився"
+    why = "немає чату"
+    if len(nt) >= 2:
+        cand = [c for c in idx["tg"] if len(nt & _name_tokens(c.get("userName"))) >= 2]
+        if len(cand) == 1 and created:
+            # перевірка: у чаті є повідомлення менеджерки в дні цього замовлення
+            msgs = await _chat_msgs(sc, idx, cand[0]["id"])
+            if any(m.get("managerName") and m.get("createdAt")
+                   and created - timedelta(days=1) <= _ts(m["createdAt"]) <= created + timedelta(days=4) for m in msgs):
+                return cand[0]["id"], "telegram:name"
+            why = "Telegram за іменем не підтвердився"
+        elif len(cand) > 1:
+            why = "кілька чатів Telegram з таким ім'ям"
+    # телефон клієнтки в тексті листування Telegram у дні замовлення (−1…+2 дні)
+    if len(ph) == 9 and created:
+        lo, hi = created - timedelta(days=1), created + timedelta(days=2)
+        hits = []
+        for c in idx["tg"]:
+            last = _ts(c.get("lastMessageCreatedAt"))
+            if not last or last < lo:
+                continue
+            msgs = await _chat_msgs(sc, idx, c["id"])
+            if any(m.get("createdAt") and lo <= _ts(m["createdAt"]) <= hi and ph in _digits(m.get("text"))
+                   for m in msgs):
+                hits.append(c["id"])
+        if len(hits) == 1:
+            return hits[0], "telegram:phone-in-chat"
+        if len(hits) > 1:
+            why = "телефон є в кількох чатах Telegram"
+    return None, why
+
+
+async def _chat_msgs(sc, idx: dict, chat_id: str) -> list:
+    """Повідомлення чату з кешем на один запуск (щоб не тягнути той самий чат для кожного замовлення)."""
+    cache = idx.setdefault("msgs", {})
+    if chat_id not in cache:
+        cache[chat_id] = await sc.get_chat_messages(chat_id)
+        await asyncio.sleep(0.3)
+    return cache[chat_id]
 
 
 async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = False,
@@ -420,7 +447,8 @@ def report_text(stats: dict, now: datetime) -> str:
     lines = [f"{head} · {t}", f"Надіслано/в черзі: {len(stats['A'])} · контроль: {len(stats['B'])}"]
     for r in stats["A"]:
         verb = "✅" if r.get("sent_ok") else ("⚠️ помилка" if r.get("sent_ok") is False else "надіслав би")
-        how = " (знайдено за телефоном)" if r.get("chat_match") == "viber:phone" else (" (знайдено за іменем)" if r.get("chat_match") == "telegram:name" else "")
+        how = {"viber:phone": " (знайдено за телефоном)", "telegram:name": " (знайдено за іменем)",
+               "telegram:phone-in-chat": " (знайдено за телефоном у переписці)"}.get(r.get("chat_match"), "")
         lines.append(f"• {verb} {r['client_name'] or '—'} · №{r['order_number']} · {r.get('source') or ''}{how} · {sitniks_link(r['chat_id'])}")
     if stats["B"]:
         lines.append("Контроль (не пишемо): " + ", ".join((r["client_name"] or "—") for r in stats["B"]))
