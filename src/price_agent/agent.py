@@ -3,7 +3,7 @@
 Правила (власник 01.12.2026):
 - лише Facebook; лише НОВІ чати з реклами, де клієнтка питає ціну (питання йде ПІСЛЯ
   службового повідомлення з назвою реклами, яке Sitniks показує першим);
-- відповідає одразу, лише 08:00–23:00 Київ; уночі нічого;
+- відповідає одразу, лише 07:30–23:00 Київ; уночі нічого;
 - відповідь = «Вітаю 🤍» + картка товару (текст з цінами + фото) + питання з вибором;
   картку агент бере з ОСТАННЬОЇ відповіді менеджерки на питання про ціну з тієї ж реклами
   (таблиця price_agent_cards) — якщо картки немає, не відповідає (чат менеджерці);
@@ -28,7 +28,7 @@ import pytz
 
 KYIV = pytz.timezone("Europe/Kiev")
 POLL_SEC = 10
-HOURS = (8, 23)              # [з, до) за Києвом
+HOURS = ((7, 30), (23, 0))   # [з, до) за Києвом (з 03.12.2026: 07:30–23:00, рішення власника)
 NEW_CHAT_WINDOW_MIN = 20     # які чати вважаємо «новими» для опитування
 WAIT_QUESTION_MIN = 4        # скільки чекаємо питання після назви реклами
 GREETING = "Вітаю 🤍"
@@ -509,7 +509,7 @@ async def seed_cards(days: int = 3, save: bool = True):
 
 
 async def run_loop():
-    """Фонова задача в main.py: опитування кожні POLL_SEC з 08:00 до 23:00 Київ."""
+    """Фонова задача в main.py: опитування кожні POLL_SEC з 07:30 до 23:00 Київ."""
     from src.sitniks.client import SitniksClient
     m = mode()
     if m == "off":
@@ -542,8 +542,8 @@ async def run_loop():
             if _RELOAD:
                 ag.cards = load_cards()
                 _RELOAD = False
-            h = datetime.now(KYIV).hour
-            if HOURS[0] <= h < HOURS[1]:
+            t = datetime.now(KYIV)
+            if HOURS[0] <= (t.hour, t.minute) < HOURS[1]:
                 try:
                     await ag.tick(sc, m)
                 except Exception as e:  # noqa: BLE001
