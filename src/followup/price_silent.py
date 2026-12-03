@@ -233,6 +233,9 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
             }
             if not dry and m == "live" and g == "A" and sent < MAX_SENDS_PER_RUN:
                 try:
+                    if sent:
+                        from src.followup.pacing import human_pause
+                        await human_pause()  # правило власника: не всім одночасно
                     await sc.send_message(c["id"], text)
                     row.update(sent_at=datetime.now(pytz.utc).isoformat(), sent_ok=True)
                     sent += 1

@@ -315,6 +315,9 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
                    "reason": why, "message": text if g == "A" else None}
             if g == "A" and m == "live" and not dry and sent < max_sends:
                 try:
+                    if sent:
+                        from src.followup.pacing import human_pause
+                        await human_pause()  # правило власника: не всім одночасно
                     await sc.send_message(cid, text)
                     row.update(sent_at=datetime.now(pytz.utc).isoformat(), sent_ok=True)
                     sent += 1

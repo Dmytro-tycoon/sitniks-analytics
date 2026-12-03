@@ -1,4 +1,4 @@
-"""Агент «Ціна?» для Facebook (пілот з 01.12.2026, погоджено з власником).
+"""Агент «Ціна?» для Facebook (пілот з 01.12.2026) і Instagram (з 03.12.2026), погоджено з власником.
 
 Правила (власник 01.12.2026):
 - лише Facebook; лише НОВІ чати з реклами, де клієнтка питає ціну (питання йде ПІСЛЯ
@@ -39,6 +39,15 @@ Q_COMBO = "Бажаєте спробувати обидва засоби чи п
 PRICE_Q = re.compile(r"\bц[іiиеe]н|почём|вартіст|вартує|скільки\s+кошту|скiльки|сколько|стоимост|прайс|почому|по\s+чому|price", re.I)
 PRICE_IN_TEXT = re.compile(r"\d[\d\s.,]*\s*(грн|₴|uah)", re.I)
 ML = re.compile(r"(\d+)\s*(мл|ml)", re.I)
+
+
+SRC_NAME = {"facebook": "Facebook", "instagram": "Instagram"}
+
+
+def sources() -> list:
+    """PRICE_AGENT_SOURCES: «facebook,instagram» (Instagram підключено 03.12.2026 за рішенням власника)."""
+    raw = os.getenv("PRICE_AGENT_SOURCES") or "facebook,instagram"
+    return [x.strip() for x in raw.split(",") if x.strip() in SRC_NAME] or ["facebook"]
 
 
 def mode() -> str:
@@ -89,6 +98,9 @@ def ad_message(msgs: list) -> Optional[dict]:
 def client_questions(msgs: list, ad_msg: dict) -> list:
     """Тексти клієнтки після службового повідомлення з назвою реклами."""
     out = []
+    own = (ad_msg.get("text") or "").strip()
+    if own and ad_key(own) != ad_key(ad_msg["adInfo"]["adTitle"]):
+        out.append(own)  # Instagram: питання клієнтки в тому ж повідомленні, що й мітка реклами
     for m in msgs:
         if is_mgr(m) or m is ad_msg or m["createdAt"] < ad_msg["createdAt"]:
             continue
@@ -106,7 +118,9 @@ def extract_card(msgs: list) -> Optional[dict]:
     ad = ad_message(msgs)
     if not ad:
         return None
-    qs = [m for m in msgs if not is_mgr(m) and m is not ad and m["createdAt"] >= ad["createdAt"]]
+    own = (ad.get("text") or "").strip()
+    qs = [m for m in msgs if not is_mgr(m) and m["createdAt"] >= ad["createdAt"]
+          and (m is not ad or (own and ad_key(own) != ad_key(ad["adInfo"]["adTitle"])))]
     first_q = next((m for m in qs if PRICE_Q.search(m.get("text") or "")), None)
     if not first_q:
         return None
@@ -239,7 +253,7 @@ async def notify_sent(chat: dict, ad_title: str, question: str, steps: list, ad_
     """Копія переписки в «Чернетки» — тими самими окремими повідомленнями, що отримала клієнтка."""
     sec = (t_start - _ts(ad_at)).total_seconds()
     t = datetime.now(KYIV).strftime("%H:%M")
-    await notify_text(f"🤖 Агент відповів · Facebook · {t} (через {sec:.0f} с після звернення)\n"
+    await notify_text(f"🤖 Агент відповів · {SRC_NAME.get(chat.get('initialSource'), 'Facebook')} · {t} (через {sec:.0f} с після звернення)\n"
                       f"👤 {chat.get('userName') or '—'}: «{question[:200]}»\n"
                       f"📣 реклама: {ad_title[:80]}\n🔗 {sitniks_link(chat['id'])}")
     for st in steps:
@@ -322,7 +336,7 @@ async def watch_replies(sc):
         st_ok = await set_status(sc, cid, HANDOFF_STATUS)
         _db().table("price_agent_log").update({"client_replied_at": after[0]["createdAt"], "handoff_to": target,
                                                "handoff_note": note + ("" if st_ok else " (статус не встановлено)")}).eq("chat_id", cid).execute()
-        await notify_text(f"🔥 Клієнтка відповіла агенту · Facebook\n"
+        await notify_text(f"🔥 Клієнтка відповіла агенту · {SRC_NAME.get(r.get('source') or 'facebook', '')}\n"
                           f"👤 {r.get('client_name') or '—'}: «{(after[0].get('text') or '[вкладення]')[:200]}»\n"
                           f"Чат у менеджерки: {target}\n🔗 {sitniks_link(cid)}")
         print(f"[price_agent] handoff {cid}: assigned={assigned} → {target} ({note})", flush=True)
@@ -368,7 +382,7 @@ class Agent:
         title = ad["adInfo"]["adTitle"]
         card = self.cards.get(ad_key(title))
         g = group_of(cid)
-        row = {"chat_id": cid, "mode": m, "grp": g, "ad_title": title, "client_name": chat.get("userName"),
+        row = {"chat_id": cid, "mode": m, "grp": g, "ad_title": title, "source": chat.get("initialSource"), "client_name": chat.get("userName"),
                "assigned_manager": chat.get("assignedManagerName"),
                "client_text": price_q[:500], "card_found": bool(card), "reply": None,
                "ad_at": ad["createdAt"], "detected_at": now.isoformat(), "sent_at": None, "sent_ok": None, "error": None}
@@ -406,12 +420,14 @@ class Agent:
 
     async def tick(self, sc, m: str):
         now = datetime.now(pytz.utc)
-        r = await sc._get_with_retry(f"{sc.base_url}/chats", params={
-            "initialSource": "facebook",
-            "firstMessageStartDate": (now - timedelta(minutes=NEW_CHAT_WINDOW_MIN)).isoformat(),
-            "firstMessageEndDate": (now + timedelta(minutes=1)).isoformat(),
-            "limit": 50})
-        chats = [c for c in (r.get("data") or []) if c["id"] not in self.done]
+        chats = []
+        for src in sources():
+            r = await sc._get_with_retry(f"{sc.base_url}/chats", params={
+                "initialSource": src,
+                "firstMessageStartDate": (now - timedelta(minutes=NEW_CHAT_WINDOW_MIN)).isoformat(),
+                "firstMessageEndDate": (now + timedelta(minutes=1)).isoformat(),
+                "limit": 50})
+            chats += [c for c in (r.get("data") or []) if c["id"] not in self.done]
         if not chats:
             return
         known = logged_ids([c["id"] for c in chats])
@@ -439,16 +455,18 @@ async def seed_cards(days: int = 3, save: bool = True):
     n = 0
     try:
         now = datetime.now(pytz.utc)
-        chats, skip = [], 0
-        while True:
-            r = await sc._get_with_retry(f"{sc.base_url}/chats", params={
-                "initialSource": "facebook", "firstMessageStartDate": (now - timedelta(days=days)).isoformat(),
-                "firstMessageEndDate": now.isoformat(), "limit": 50, "skip": skip})
-            d = r.get("data") or []
-            chats += d
-            if len(d) < 50:
-                break
-            skip += 50
+        chats = []
+        for src in sources():
+            skip = 0
+            while True:
+                r = await sc._get_with_retry(f"{sc.base_url}/chats", params={
+                    "initialSource": src, "firstMessageStartDate": (now - timedelta(days=days)).isoformat(),
+                    "firstMessageEndDate": now.isoformat(), "limit": 50, "skip": skip})
+                d = r.get("data") or []
+                chats += d
+                if len(d) < 50:
+                    break
+                skip += 50
         for c in chats:
             msgs = sorted(await sc.get_chat_messages(c["id"]), key=lambda x: x["createdAt"])
             bind_user(c.get("userId"))
@@ -485,6 +503,9 @@ async def run_loop():
     if not ag.cards:
         await seed_cards()
         ag.cards = load_cards()
+    else:
+        # оновлюємо картки у фоні при кожному старті (нові джерела/реклами одразу після деплою)
+        asyncio.create_task(refresh_cards_job())
     print(f"[price_agent] started mode={m}, cards={len(ag.cards)}", flush=True)
     sc = SitniksClient()
     if m == "live":
@@ -545,7 +566,8 @@ async def report_job():
         A = [r for r in rows if r["grp"] == "A"]
         B = [r for r in rows if r["grp"] == "B"]
         nocard = [r for r in rows if not r["card_found"]]
-        head = ("🟢 Агент «Ціна?» (Facebook)" if m == "live" else "👻 Агент «Ціна?» Facebook — тіньовий режим (нічого НЕ надіслано)")
+        srcs = " + ".join(SRC_NAME[x] for x in sources())
+        head = (f"🟢 Агент «Ціна?» ({srcs})" if m == "live" else f"👻 Агент «Ціна?» {srcs} — тіньовий режим (нічого НЕ надіслано)")
         lines.append(f"{head} · {datetime.now(KYIV):%d.%m %H:%M}\nПитань про ціну сьогодні: {len(rows)} · агент A: {len(A)} · контроль B: {len(B)} · без картки: {len(nocard)}")
         delays = []
         for r in A[-12:]:
