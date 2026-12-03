@@ -44,3 +44,30 @@ def test_set_question():
     from src.price_agent.agent import question_for, Q_SET, Q_SINGLE
     assert question_for("single", "USOLAB K-SET з вітаміном K") == Q_SET
     assert question_for("single", "💚 USOLAB K Cream") == Q_SINGLE
+
+
+def test_morning_catchup_window():
+    import asyncio
+    from datetime import datetime
+    from unittest import mock
+    import pytz
+    from src.price_agent import agent as A
+
+    class FakeSC:
+        base_url = "x"
+        def __init__(self): self.calls = []
+        async def _get_with_retry(self, url, params=None):
+            self.calls.append(params); return {"data": []}
+
+    ky = pytz.timezone("Europe/Kiev")
+    with mock.patch.object(A, "load_cards", return_value={}):
+        ag = A.Agent()
+    for hm, expect_start in [((7, 30), "2026-12-03 22:40"), ((10, 0), "2026-12-04 09:40")]:
+        sc = FakeSC()
+        fixed = ky.localize(datetime(2026, 12, 4, *hm)).astimezone(pytz.utc)
+        with mock.patch.object(A, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = fixed
+            asyncio.run(ag.tick(sc, "live"))
+        start = datetime.fromisoformat(sc.calls[0]["firstMessageStartDate"]).astimezone(ky)
+        assert start.strftime("%Y-%m-%d %H:%M") == expect_start, start
+    assert ag.catchup_day.isoformat() == "2026-12-04"

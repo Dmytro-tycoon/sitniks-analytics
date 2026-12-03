@@ -30,6 +30,7 @@ KYIV = pytz.timezone("Europe/Kiev")
 POLL_SEC = 10
 HOURS = ((7, 30), (23, 0))   # [з, до) за Києвом (з 03.12.2026: 07:30–23:00, рішення власника)
 NEW_CHAT_WINDOW_MIN = 20     # які чати вважаємо «новими» для опитування
+CATCHUP_UNTIL = (9, 0)       # нічний «наздогін» (чати після 23:00) — лише в перший прохід дня до 09:00
 WAIT_QUESTION_MIN = 4        # скільки чекаємо питання після назви реклами
 GREETING = "Вітаю 🤍"
 Q_DECANT = "Бажаєте спробувати менший обʼєм чи відразу повний? 🙂"
@@ -366,13 +367,14 @@ class Agent:
         self.cards = load_cards()
         self.done: set = set()      # chat_id, по яких рішення ухвалене
         self.stats = {"checked": 0, "price": 0}
+        self.catchup_day = None     # дата (Київ), за яку нічний «наздогін» уже зроблено
 
     async def learn(self, sc, chat_id: str, msgs: list):
         """Живе навчання вимкнене: картки оновлює seed_cards (найчастіша картка за 3 дні),
         щоб одна нетипова відповідь менеджерки не змінила картку."""
         return
 
-    async def handle(self, sc, chat: dict, now: datetime, m: str):
+    async def handle(self, sc, chat: dict, now: datetime, m: str, catchup: bool = False):
         cid = chat["id"]
         bind_user(chat.get("userId"))
         msgs = sorted([x for x in await sc.get_chat_messages(cid) if (x.get("messageScope") or "standard") == "standard"],
@@ -390,7 +392,7 @@ class Agent:
         if not price_q:
             if qs and now - _ts(ad["createdAt"]) > timedelta(minutes=WAIT_QUESTION_MIN):
                 self.done.add(cid)  # написала щось інше («Хочу Догляд!» тощо) — менеджерці
-            elif now - _ts(ad["createdAt"]) > timedelta(minutes=NEW_CHAT_WINDOW_MIN):
+            elif catchup or now - _ts(ad["createdAt"]) > timedelta(minutes=NEW_CHAT_WINDOW_MIN):
                 self.done.add(cid)
             return
         self.done.add(cid)
@@ -436,14 +438,34 @@ class Agent:
 
     async def tick(self, sc, m: str):
         now = datetime.now(pytz.utc)
+        local = now.astimezone(KYIV)
+        # Рішення власника 03.12.2026: перший прохід дня (07:30) обробляє всі нові чати з реклами,
+        # що прийшли після вечірньої зупинки (23:00 попереднього дня; беремо з 22:40 — з запасом
+        # на 20-хв вікно). Наздоганяємо лише до 09:00, щоб рестарт удень не відповідав на старі чати.
+        catchup = self.catchup_day != local.date() and (local.hour, local.minute) < CATCHUP_UNTIL
+        if catchup:
+            stop = KYIV.localize(datetime.combine(local.date() - timedelta(days=1),
+                                                  datetime.min.time()).replace(hour=HOURS[1][0], minute=HOURS[1][1]))
+            start = stop.astimezone(pytz.utc) - timedelta(minutes=NEW_CHAT_WINDOW_MIN)
+        else:
+            start = now - timedelta(minutes=NEW_CHAT_WINDOW_MIN)
         chats = []
         for src in sources():
-            r = await sc._get_with_retry(f"{sc.base_url}/chats", params={
-                "initialSource": src,
-                "firstMessageStartDate": (now - timedelta(minutes=NEW_CHAT_WINDOW_MIN)).isoformat(),
-                "firstMessageEndDate": (now + timedelta(minutes=1)).isoformat(),
-                "limit": 50})
-            chats += [c for c in (r.get("data") or []) if c["id"] not in self.done]
+            skip = 0
+            while True:
+                r = await sc._get_with_retry(f"{sc.base_url}/chats", params={
+                    "initialSource": src,
+                    "firstMessageStartDate": start.isoformat(),
+                    "firstMessageEndDate": (now + timedelta(minutes=1)).isoformat(),
+                    "limit": 50, "skip": skip})
+                d = r.get("data") or []
+                chats += [c for c in d if c["id"] not in self.done]
+                if not catchup or len(d) < 50:
+                    break
+                skip += 50
+        if catchup:
+            self.catchup_day = local.date()
+            print(f"[price_agent] catch-up since {start.astimezone(KYIV):%d.%m %H:%M}: {len(chats)} chats", flush=True)
         if not chats:
             return
         known = logged_ids([c["id"] for c in chats])
@@ -452,10 +474,14 @@ class Agent:
             if c["id"] in known:
                 continue
             self.stats["checked"] += 1
+            before = self.stats["price"]
             try:
-                await self.handle(sc, c, now, m)
+                await self.handle(sc, c, now, m, catchup=catchup)
             except Exception as e:  # noqa: BLE001
                 print(f"[price_agent] handle {c['id']} failed: {e}", flush=True)
+            if catchup and self.stats["price"] > before and m == "live":
+                from src.followup.pacing import human_pause
+                await human_pause()  # нічні відповіді — не пачкою, а з паузою 20–60 с
             await asyncio.sleep(0.2)
         if len(self.done) > 20000:
             self.done = set(list(self.done)[-5000:])
