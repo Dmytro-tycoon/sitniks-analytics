@@ -123,10 +123,10 @@ def setup_scheduler() -> AsyncIOScheduler:
             replace_existing=True,
             misfire_grace_time=30 * 60,
         )
-    # Агент «Ціна?» Facebook (з 01.12.2026): картки щодня 07:30, звіт власнику 15:00 і 23:05.
+    # Агент «Ціна?» Facebook (з 01.12.2026): картки щодня 07:00, звіт власнику 15:00 і 23:05.
     from src.price_agent.agent import refresh_cards_job, report_job as price_agent_report, mode as price_agent_mode
     if price_agent_mode() != "off":
-        scheduler.add_job(refresh_cards_job, CronTrigger(hour=7, minute=30, timezone=KIEV_TZ),
+        scheduler.add_job(refresh_cards_job, CronTrigger(hour=7, minute=0, timezone=KIEV_TZ),
                           id="price_agent_cards", replace_existing=True, misfire_grace_time=60 * 60)
         scheduler.add_job(price_agent_report, CronTrigger(hour="15", minute=0, timezone=KIEV_TZ),
                           id="price_agent_report_15", replace_existing=True, misfire_grace_time=30 * 60)

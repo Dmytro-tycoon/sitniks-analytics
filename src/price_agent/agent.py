@@ -368,6 +368,8 @@ class Agent:
         self.done: set = set()      # chat_id, по яких рішення ухвалене
         self.stats = {"checked": 0, "price": 0}
         self.catchup_day = None     # дата (Київ), за яку нічний «наздогін» уже зроблено
+        self.claimed: set = set()   # chat_id, які зараз обробляє фоновий нічний «наздогін»
+        self.catchup_task = None
 
     async def learn(self, sc, chat_id: str, msgs: list):
         """Живе навчання вимкнене: картки оновлює seed_cards (найчастіша картка за 3 дні),
@@ -463,28 +465,53 @@ class Agent:
                 if not catchup or len(d) < 50:
                     break
                 skip += 50
-        if catchup:
-            self.catchup_day = local.date()
-            print(f"[price_agent] catch-up since {start.astimezone(KYIV):%d.%m %H:%M}: {len(chats)} chats", flush=True)
         if not chats:
+            if catchup:
+                self.catchup_day = local.date()
             return
         known = logged_ids([c["id"] for c in chats])
         self.done |= known
+        chats = [c for c in chats if c["id"] not in known and c["id"] not in self.claimed]
+        if catchup:
+            # 04.12: нічна черга йде ФОНОМ, щоб паузи 20–60 с між нічними відповідями не блокували нові чати
+            self.catchup_day = local.date()
+            print(f"[price_agent] catch-up since {start.astimezone(KYIV):%d.%m %H:%M}: {len(chats)} chats", flush=True)
+            self.claimed |= {c["id"] for c in chats}
+            self.catchup_task = asyncio.create_task(self._catchup(sc, chats, now, m))
+            return
         for c in chats:
-            if c["id"] in known:
-                continue
             self.stats["checked"] += 1
-            before = self.stats["price"]
             try:
-                await self.handle(sc, c, now, m, catchup=catchup)
+                await self.handle(sc, c, now, m)
             except Exception as e:  # noqa: BLE001
                 print(f"[price_agent] handle {c['id']} failed: {e}", flush=True)
-            if catchup and self.stats["price"] > before and m == "live":
-                from src.followup.pacing import human_pause
-                await human_pause()  # нічні відповіді — не пачкою, а з паузою 20–60 с
             await asyncio.sleep(0.2)
         if len(self.done) > 20000:
             self.done = set(list(self.done)[-5000:])
+
+
+    async def _catchup(self, sc, chats: list, now: datetime, m: str):
+        sent = 0
+        try:
+            for c in chats:
+                if c["id"] in self.done:
+                    continue
+                self.stats["checked"] += 1
+                before = self.stats["price"]
+                try:
+                    await self.handle(sc, c, now, m, catchup=True)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[price_agent] catch-up handle {c['id']} failed: {e}", flush=True)
+                finally:
+                    self.claimed.discard(c["id"])
+                if self.stats["price"] > before and m == "live":
+                    sent += 1
+                    from src.followup.pacing import human_pause
+                    await human_pause()  # нічні відповіді — не пачкою, а з паузою 20–60 с
+                await asyncio.sleep(0.5)
+        finally:
+            self.claimed.clear()
+            print(f"[price_agent] catch-up done: {len(chats)} chats, answered {sent}", flush=True)
 
 
 async def seed_cards(days: int = 3, save: bool = True):
@@ -547,7 +574,7 @@ async def run_loop():
         ag.cards = load_cards()
     else:
         # оновлюємо картки у фоні при кожному старті (нові джерела/реклами одразу після деплою)
-        asyncio.create_task(refresh_cards_job())
+        asyncio.create_task(refresh_cards_job(delay=15 * 60))  # 04.12: не в один момент із нічною чергою
     print(f"[price_agent] started mode={m}, cards={len(ag.cards)}", flush=True)
     sc = SitniksClient()
     if m == "live":
@@ -643,8 +670,11 @@ async def report_job():
         await bot.send_message(chat, text[i:i + 3900])
 
 
-async def refresh_cards_job():
-    """Щоденне оновлення карток (07:30) — живий цикл підхопить їх через reload."""
+async def refresh_cards_job(delay: float = 0):
+    """Щоденне оновлення карток (07:00, до старту агента — 04.12: о 07:30 воно конкурувало з нічною
+    чергою за ліміт запитів Sitniks і агент зависав) — живий цикл підхопить їх через reload."""
+    if delay:
+        await asyncio.sleep(delay)
     try:
         await seed_cards()
         global _RELOAD
