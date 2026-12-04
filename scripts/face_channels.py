@@ -119,6 +119,30 @@ def promo_cost(p: dict, day: date) -> float:
     return cost
 
 
+_CF = None
+
+
+def fixed_cost(p: dict, day: date) -> float:
+    """config/morning_overrides.json → cost_fix: [{"from", "to", "sku": {sku: [стара, нова]}}] — собівартість, змінена
+    в Sitniks заднім числом (у вже створених замовленнях лишилась стара, а Open API рядки замовлення не змінює).
+    У межах дат рядок зі старою собівартістю рахуємо за новою. Перший випадок: Usolab Bio Renaturation розпив
+    20/10 мл з тари 100 мл замість 250 мл, 01–04.12.2026 262→375 і 131→187,5 (користувач 04.12)."""
+    global _CF
+    if _CF is None:
+        try:
+            path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "morning_overrides.json")
+            _CF = json.load(open(path, encoding="utf-8")).get("cost_fix") or []
+        except Exception:
+            _CF = []
+    cost = promo_cost(p, day)
+    sku = p.get("sku") or (p.get("productVariation") or {}).get("sku")
+    for f in _CF:
+        old_new = (f.get("sku") or {}).get(sku)
+        if old_new and f["from"] <= day.isoformat() <= f["to"] and abs(cost - float(old_new[0])) < 0.01:
+            return float(old_new[1])
+    return cost
+
+
 async def collect(day: date, site_overrides: dict = None) -> dict:
     """site_overrides: {order_id: канал} — рішення користувача по окремих замовленнях
     (config/morning_overrides.json → rnp_site_channel), напр. «без UTM (fbclid)» → «Сайт ФБ».
@@ -169,7 +193,7 @@ async def collect(day: date, site_overrides: dict = None) -> dict:
         if not is_countable_order(o):
             continue
         to = float(o.get("totalPriceDiscount") or 0)
-        cost = sum(promo_cost(p, day) * float(p.get("quantity") or 1) for p in o.get("products", []))
+        cost = sum(fixed_cost(p, day) * float(p.get("quantity") or 1) for p in o.get("products", []))
         st[ch]["to"] += to
         ship, masks = gift_cost(o, day, is_site)
         st[ch]["margin"] += to - cost - ship - masks * GIFT_MASK
