@@ -65,7 +65,7 @@ def retry(fn, *a, tries=3, **kw):
         try:
             return fn(*a, **kw)
         except Exception as e:  # Sitniks інколи рве з'єднання, Sheets — 429
-            if i == tries - 1:
+            if i == tries - 1 or type(e).__name__ == "DateColumnMismatch":  # зсув розмітки — повтор не допоможе
                 raise
             print(f"  … повтор після помилки {type(e).__name__}")
             time.sleep(20)

@@ -35,7 +35,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv()
 from src.sheets.ads_sums import (META_COLS, SHEET_NAME, WEBSITE_SHEET_NAME, _get_service,  # noqa: E402
-                                 col_for_date, col_letter)
+                                 col_for_date, col_letter, verify_date_columns)
 
 SHEET_ID = os.getenv("ADS_SHEET_ID", "1vM6SIydglC0K0b-bZE5woq--2CK-BubXL8yfdnJqweQ")
 ACCOUNT = "act_903156589086283"  # Skin One new
@@ -122,6 +122,8 @@ def read_tab(svc, tab: str, d_end: date):
                                            valueRenderOption="UNFORMATTED_VALUE").execute().get("values", [])
     if not rows or len(rows[0]) < 7 or rows[0][6] != "Всього ₴":
         raise RuntimeError(f"{tab}: очікую «Всього ₴» у G1 (нова розмітка)")
+    verify_date_columns(svc, SHEET_ID, tab, [d_end - timedelta(i) for i in range(max(WINDOWS))
+                                            if (d_end - timedelta(i)).year == d_end.year])
     return rows
 
 

@@ -65,6 +65,34 @@ def col_for_date(d: date) -> int:
     return TOTAL_COL + 1 + (d.month - 1) * 32 + d.day
 
 
+class DateColumnMismatch(RuntimeError):
+    """Заголовок у стовпці дати не збігається з датою — розмітку зсунуто (напр. видалили колонку «31.11»)."""
+
+
+def verify_date_columns(service, spreadsheet_id: str, tab: str, dates, shift: int = 0) -> None:
+    """Перед записом/читанням за позицією col_for_date звіряє підпис у рядку 1 з датою.
+    Порожні службові колонки «31.11» тощо видаляти не можна — інакше зсуваються всі наступні дні (05.12.2026)."""
+    row = service.spreadsheets().values().get(
+        spreadsheetId=spreadsheet_id, range=f"'{tab}'!A1:{col_letter(LAST_COL_INDEX)}1",
+    ).execute().get("values", [[]])
+    row = row[0] if row else []
+    bad = []
+    for d in dates:
+        c = col_for_date(d) - shift
+        got = str(row[c - 1]).strip() if c - 1 < len(row) else ""
+        try:
+            dd, mm = (int(x) for x in got.split(".")[:2])
+            ok = (dd, mm) == (d.day, d.month)
+        except ValueError:
+            ok = False
+        if not ok:
+            bad.append(f"{d:%d.%m} → {col_letter(c)}1 = «{got}»")
+    if bad:
+        raise DateColumnMismatch(
+            f"«{tab}»: заголовки дат не на своїх місцях ({'; '.join(bad)}). "
+            "Ймовірно, видалено/вставлено колонку — виправте розмітку, нічого не записано.")
+
+
 def _get_service():
     b64 = os.getenv("GOOGLE_SERVICE_ACCOUNT_B64", "")
     if b64:
@@ -193,6 +221,7 @@ class AdsSumsSheet:
         total_letter = col_letter(TOTAL_COL - shift)
         grid_first, grid_last = col_letter(TOTAL_COL + 1 - shift), col_letter(LAST_COL_INDEX - shift)
 
+        verify_date_columns(self.service, self.spreadsheet_id, self.sheet_name, [target_date], shift)
         col_idx = col_for_date(target_date) - shift
         col_str = col_letter(col_idx)
 
