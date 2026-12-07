@@ -8,6 +8,8 @@
   закриється — пишемо в день отримання о 19:00–19:30;
 - не пишемо, якщо після отримання в чаті вже була переписка, замовлення відмінене/повернене,
   або цьому чату вже писали за останні 30 днів;
+- повторні клієнтки (07.12.2026): пишемо лише якщо в замовленні є засіб, якого вона раніше
+  не замовляла (питаємо саме про нові), або попереднє замовлення було понад 180 днів тому;
 - контрольна група 20% (env AFTER_DELIVERY_CONTROL_PCT) — їм не пишемо; 2 місяці, далі всім;
 - якщо клієнтка відповіла і менеджерка ще не відповіла — статус чату «В роботі» + копія в «Чернетки».
 
@@ -73,9 +75,32 @@ def order_items(o: dict) -> list:
     return [p for p in items if (p.get("offerPriceDiscount") if p.get("offerPriceDiscount") is not None else p.get("price") or 0) > 0]
 
 
-def build_text(o: dict, slot: str) -> str:
+def product_key(p: dict) -> str:
+    """Засіб без урахування об'єму: SKU без останнього сегмента (U-23-50 → U-23), інакше назва."""
+    sku = (p.get("sku") or (p.get("productVariation") or {}).get("sku") or "").strip().upper()
+    if sku:
+        return "sku:" + (re.sub(r"-[^-]+$", "", sku) if sku.count("-") >= 2 else sku)
+    t = (p.get("title") or "").lower()
+    t = re.sub(r"^о-п\s+", "", t)
+    t = re.sub(r"\d+[.,]?\d*\s*(мл|ml|г|g|шт)\b", "", t)
+    return "t:" + re.sub(r"[^a-zа-яіїєґ]+", " ", t).strip()
+
+
+def item_keys(p: dict) -> set:
+    """Обидва ключі — щоб розпив з іншим SKU/назвою теж впізнався."""
+    ks = {product_key(p)}
+    t = dict(p); t.pop("sku", None); t["productVariation"] = {}
+    tk = product_key(t)
+    ks.add(tk)
+    words = [w for w in tk[2:].split() if w not in ("об", "єм", "бренд", "sku")]
+    if len(words) >= 5:   # розпив «О-П …» і повний об'єм часто різняться хвостом назви
+        ks.add("w5:" + " ".join(words[:5]))
+    return ks
+
+
+def build_text(o: dict, slot: str, items: Optional[list] = None) -> str:
     hello = "Доброго вечора" if slot == "evening" else "Доброго дня"
-    items = order_items(o)
+    items = order_items(o) if items is None else items
     if len(items) == 1:
         k = kind_of(items[0].get("title"))
         noun, g = k if k else ("засіб", "m")
@@ -96,6 +121,7 @@ EVENING = (time(19, 0), time(19, 30))
 WINDOW_H = 6 * 24          # вікно Instagram/FB від останнього повідомлення клієнтки
 SAFETY_MIN = 60            # запас до закриття вікна
 REPEAT_DAYS = 30
+OLD_CLIENT_DAYS = 180      # попереднє замовлення давніше — питаємо як у нової
 LOOKBACK_DAYS = 25         # замовлення, створені за стільки днів
 REPLY_STATUS = "В роботі"
 MAX_SENDS_PER_RUN = 60
@@ -313,6 +339,42 @@ async def _chat_msgs(sc, idx: dict, chat_id: str) -> list:
     return cache[chat_id]
 
 
+async def previous_orders(sc, o: dict) -> list:
+    """Попередні (не скасовані) замовлення клієнтки за телефоном — уся історія."""
+    phone = ((o.get("client") or {}).get("phone") or "").strip()
+    if not phone:
+        return []
+    out, skip = [], 0
+    while True:
+        d = await sc._get_with_retry(f"{sc.base_url}/orders", {"phone": phone, "limit": 50, "skip": skip})
+        rows = d.get("data") or []
+        out += rows
+        if not rows or len(out) >= (d.get("count") or 0) or skip > 500:
+            break
+        skip += 50
+    created = o.get("createdAt") or ""
+    return [x for x in out if str(x.get("id")) != str(o.get("id")) and (x.get("createdAt") or "") < created
+            and not any(w in (((x.get("status") or {}).get("title")) or "").lower() for w in CANCEL_WORDS)]
+
+
+def new_items(o: dict, prev: list, now: datetime) -> tuple:
+    """→ (позиції для питання | None якщо не пишемо, причина)."""
+    items = order_items(o)
+    if not prev:
+        return items, "перше замовлення"
+    last = max((_ts(x.get("createdAt")) for x in prev if x.get("createdAt")), default=None)
+    if last and now - last > timedelta(days=OLD_CLIENT_DAYS):
+        return items, "давно не замовляла"
+    known = set()
+    for x in prev:
+        for p in (x.get("offers") or x.get("products") or []):
+            known |= item_keys(p)
+    fresh = [p for p in items if not (item_keys(p) & known)]
+    if not fresh:
+        return None, "повторне: засоби вже знайомі"
+    return fresh, "є нові засоби"
+
+
 async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = False,
               max_sends: int = MAX_SENDS_PER_RUN, only_order: Optional[str] = None) -> dict:
     from src.sitniks.client import SitniksClient
@@ -386,6 +448,15 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
                 final("цьому чату вже писали")
                 continue
             try:
+                prev = await previous_orders(sc, o)
+            except Exception as e:  # noqa: BLE001 — спробуємо на наступному проході
+                stats["errors"].append(f"№{base['order_number']}: історія замовлень ({type(e).__name__})")
+                continue
+            ask_items, why_items = new_items(o, prev, now)
+            if ask_items is None:
+                final(why_items)
+                continue
+            try:
                 chat = await sc.get_chat(cid)
                 chat = chat.get("data", chat) if isinstance(chat, dict) else {}
                 msgs = await sc.get_chat_messages(cid)
@@ -416,7 +487,7 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
                 continue
             seen_chats.add(cid)
             g = group_of(cid)
-            text = build_text(o, slot)
+            text = build_text(o, slot, ask_items)
             row = {**base, "grp": g, "slot": slot, "decision": "send" if g == "A" else "control",
                    "reason": why, "message": text if g == "A" else None}
             if g == "A" and m == "live" and not dry and sent < max_sends:

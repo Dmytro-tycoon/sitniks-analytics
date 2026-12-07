@@ -74,3 +74,29 @@ def test_private_chat_lookup():
     assert asyncio.run(find_chat(SC2(), o4, idx2)) == ("t2", "telegram:phone-in-chat")
     o5 = {"client": {"phone": "+380931112233", "fullname": "Вероніка"}, "createdAt": "2026-12-20T12:00:00Z"}
     assert asyncio.run(find_chat(SC2(), o5, idx2))[0] is None  # поза вікном дат
+
+
+def test_repeat_client_new_items():
+    from src.followup.after_delivery import new_items
+    now = k(2026, 12, 7, 11)
+    cur = {"offers": [{"title": "Крем з вітаміном К Usolab", "sku": "U-23-50", "price": 1765, "offerPriceDiscount": 1765},
+                      {"title": "Сироватка з пептидами", "sku": "S4-9-30", "price": 900, "offerPriceDiscount": 900}]}
+    # перше замовлення — питаємо про все
+    it, why = new_items(cur, [], now)
+    assert len(it) == 2 and why == "перше замовлення"
+    # раніше брала той самий крем у розпив (інший об'єм) — питаємо лише про сироватку
+    prev = [{"createdAt": "2026-11-01T10:00:00Z", "offers": [{"title": "О-П Крем з вітаміном К Usolab 15 мл", "sku": "U-23-15"}]}]
+    it, why = new_items(cur, prev, now)
+    assert [p["sku"] for p in it] == ["S4-9-30"] and "сироватк" in build_text({"offers": it}, "morning")
+    # обидва засоби вже знайомі — не пишемо
+    prev.append({"createdAt": "2026-11-10T10:00:00Z", "offers": [{"title": "Сироватка з пептидами", "sku": "S4-9-30"}]})
+    it, why = new_items(cur, prev, now)
+    assert it is None
+    # останнє замовлення понад 180 днів тому — питаємо як у нової
+    old = [{"createdAt": "2026-03-01T10:00:00Z", "offers": cur["offers"]}]
+    it, why = new_items(cur, old, now)
+    assert len(it) == 2 and why == "давно не замовляла"
+    # без SKU — впізнаємо за назвою без об'єму
+    prev2 = [{"createdAt": "2026-11-01T10:00:00Z", "offers": [{"title": "Крем з вітаміном К Usolab 50 мл"}]}]
+    cur2 = {"offers": [{"title": "Крем з вітаміном К Usolab", "price": 1, "offerPriceDiscount": 1}]}
+    assert new_items(cur2, prev2, now)[0] is None
