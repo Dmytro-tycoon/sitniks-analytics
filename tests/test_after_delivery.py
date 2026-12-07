@@ -123,3 +123,11 @@ def test_again_text():
     assert "🌸" in build_text(o("Маска Bio Tone Up Whitening Mask Usolab"), "morning", again=4)  # по колу
     t = build_text(o("Крем A", "Крем B", "Тонер C"), "evening", again=1)
     assert t.startswith("Доброго вечора! 🌸") and "домашній догляд" in t
+
+
+def test_emoji_sets():
+    m = o("Biohydrating Distress Mask Usolab")
+    assert build_text(m, "morning", emoji="Б") == ("Доброго дня! 🤍\nСкажіть, будь ласка, як вам маска? Цікавить, чи комфортна "
+                                                   "по текстурі і у використанні, чи все підійшло? 🙂")
+    assert build_text(m, "morning", emoji="В").startswith("Доброго дня! ☀️") and build_text(m, "morning", emoji="В").endswith("😊")
+    assert build_text(m, "evening", emoji="В").startswith("Доброго вечора! 🌙")

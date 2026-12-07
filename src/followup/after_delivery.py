@@ -32,8 +32,8 @@ KYIV = pytz.timezone("Europe/Kiev")
 TEXT = ("Доброго дня.😊 Скажіть будь ласка, як вам домашній догляд? Цікавить, чи всі засоби "
         "комфортні по текстурі і у використанні, чи все підійшло? 😊")
 # 1–2 засоби — як у ручних повідомленнях менеджерок («як вам маска? … чи комфортна …»)
-TEXT_ONE = "{hello}.😊\nСкажіть будь ласка, як вам {noun}? Цікавить, чи {adj} по текстурі і у використанні, чи все підійшло? 😊"
-TEXT_TWO = "{hello}.😊\nСкажіть будь ласка, як вам {nouns}? Цікавить, чи комфортні по текстурі і у використанні, чи все підійшло? 😊"
+TEXT_ONE = "{hello}! {e1}\nСкажіть, будь ласка, як вам {noun}? Цікавить, чи {adj} по текстурі і у використанні, чи все підійшло? {e2}"
+TEXT_TWO = "{hello}! {e1}\nСкажіть, будь ласка, як вам {nouns}? Цікавить, чи комфортні по текстурі і у використанні, чи все підійшло? {e2}"
 # повторне питання тій самій клієнтці — інший текст, щоб не виглядало шаблонно (затвердив власник 07.12.2026)
 TEXT_AGAIN = [  # по черзі: 2-й раз — перший варіант, 3-й — другий, … (власник затвердив 07.12.2026)
     "{hello}! 🌸\nЯк вам {noun}? Чи все сподобалось — текстура, відчуття на шкірі? 😊",
@@ -41,7 +41,14 @@ TEXT_AGAIN = [  # по черзі: 2-й раз — перший варіант, 
     "{hello}! ✨\nЯк вам {noun}? Чи {nice} у використанні, чи все подобається? 💛",
 ]
 NICE = {"m": "приємний", "f": "приємна", "n": "приємне", "p": "приємні"}
-TEXT_MANY = "{hello}.😊\nСкажіть будь ласка, як вам домашній догляд? Цікавить, чи всі засоби комфортні по текстурі і у використанні, чи все підійшло? 😊"
+TEXT_MANY = "{hello}! {e1}\nСкажіть, будь ласка, як вам домашній догляд? Цікавить, чи всі засоби комфортні по текстурі і у використанні, чи все підійшло? {e2}"
+# смайлики першого повідомлення (власник 07.12.2026): Б — 🤍…🙂, В — ☀️/🌙…😊; вибір стабільний для чату
+EMOJI_SETS = {"Б": {"morning": ("🤍", "🙂"), "evening": ("🤍", "🙂")},
+              "В": {"morning": ("☀️", "😊"), "evening": ("🌙", "😊")}}
+
+
+def emoji_set(chat_id: Optional[str]) -> str:
+    return "Б" if int(hashlib.sha1(("em:" + (chat_id or "")).encode()).hexdigest(), 16) % 2 == 0 else "В"
 ADJ = {"m": "комфортний", "f": "комфортна", "n": "комфортне", "p": "комфортні"}
 # (regex, назва, рід) — порядок важливий: специфічніше вище
 KINDS = [
@@ -113,7 +120,8 @@ def _named(p: dict) -> tuple:
     return n, gender_of(n)
 
 
-def build_text(o: dict, slot: str, items: Optional[list] = None, named: bool = False, again: int = 0) -> str:
+def build_text(o: dict, slot: str, items: Optional[list] = None, named: bool = False, again: int = 0,
+               emoji: str = "В") -> str:
     """again — скільки разів цій клієнтці вже питали (0 — вперше): обирає варіант TEXT_AGAIN по черзі."""
     """named=True (повторна клієнтка) — називаємо конкретний засіб («як вам крем Bio Renaturation Repair?»),
     бо вдома в неї вже можуть бути інші наші креми (власник 07.12.2026). Два засоби одного типу — теж з назвами."""
@@ -127,13 +135,14 @@ def build_text(o: dict, slot: str, items: Optional[list] = None, named: bool = F
         else:
             noun, g = "домашній догляд", "m"
         return TEXT_AGAIN[(again - 1) % len(TEXT_AGAIN)].format(hello=hello, noun=noun, nice=NICE[g])
+    e1, e2 = EMOJI_SETS.get(emoji, EMOJI_SETS["В"])["evening" if slot == "evening" else "morning"]
     if len(items) == 1:
         if named:
             noun, g = _named(items[0])
         else:
             k = kind_of(items[0].get("title"))
             noun, g = k if k else ("засіб", "m")
-        return TEXT_ONE.format(hello=hello, noun=noun, adj=ADJ[g])
+        return TEXT_ONE.format(hello=hello, noun=noun, adj=ADJ[g], e1=e1, e2=e2)
     if len(items) == 2:
         ks = [kind_of(p.get("title")) for p in items]
         if named or (all(ks) and ks[0][0] == ks[1][0]):
@@ -142,8 +151,8 @@ def build_text(o: dict, slot: str, items: Optional[list] = None, named: bool = F
             nouns = f"{ks[0][0]} і {ks[1][0]}"
         else:
             nouns = "засоби"
-        return TEXT_TWO.format(hello=hello, nouns=nouns)
-    return TEXT_MANY.format(hello=hello)
+        return TEXT_TWO.format(hello=hello, nouns=nouns, e1=e1, e2=e2)
+    return TEXT_MANY.format(hello=hello, e1=e1, e2=e2)
 
 RECEIVED_CODES = {"9", "10", "11"}
 CANCEL_WORDS = ("відмін", "повер", "скасов", "отказ")
@@ -537,7 +546,7 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
             again = ever.get(cid, 0) or int(any(
                 x.get("managerName") and x.get("createdAt") and _ts(x["createdAt"]) < created and ASKED.search(x.get("text") or "")
                 for x in msgs))
-            text = build_text(o, slot, ask_items, named=bool(prev), again=again)
+            text = build_text(o, slot, ask_items, named=bool(prev), again=again, emoji=emoji_set(cid))
             row = {**base, "grp": g, "slot": slot, "decision": "send" if g == "A" else "control",
                    "reason": why, "message": text if g == "A" else None}
             if g == "A" and m == "live" and not dry and sent < max_sends:
