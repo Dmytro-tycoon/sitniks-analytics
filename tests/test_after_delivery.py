@@ -100,3 +100,15 @@ def test_repeat_client_new_items():
     prev2 = [{"createdAt": "2026-11-01T10:00:00Z", "offers": [{"title": "Крем з вітаміном К Usolab 50 мл"}]}]
     cur2 = {"offers": [{"title": "Крем з вітаміном К Usolab", "price": 1, "offerPriceDiscount": 1}]}
     assert new_items(cur2, prev2, now)[0] is None
+
+
+def test_named_texts():
+    # повторна клієнтка — конкретна назва засобу і правильний рід
+    t = build_text(o("Крем для регенерації та омолодження шкіри Bio Renaturation Repair Cream Usolab, 20 мл"), "morning", named=True)
+    assert "як вам крем Bio Renaturation Repair?" in t and "комфортний" in t
+    t = build_text(o("О-П Очищувальна мультикислотна пінка для жирної та комбінованої шкіри, 50 мл"), "morning", named=True)
+    assert "пінка" in t and "комфортна" in t
+    # два креми в першому замовленні — теж з назвами, а не «як вам засоби?»
+    t = build_text(o("Крем для регенерації та омолодження шкіри Bio Renaturation Repair Cream Usolab, 20 мл",
+                     "Оновлюючий регенеруючий крем з ретинолом Bio Intensive Regenerate Retinol Cream Usolab, 30 мл"), "morning")
+    assert "крем Bio Renaturation Repair і крем Bio Intensive Regenerate" in t

@@ -98,16 +98,31 @@ def item_keys(p: dict) -> set:
     return ks
 
 
-def build_text(o: dict, slot: str, items: Optional[list] = None) -> str:
+def _named(p: dict) -> tuple:
+    from src.followup.short_names import gender_of, name_by_sku, short_name
+    k = kind_of(p.get("title"))
+    n = name_by_sku(p.get("sku") or (p.get("productVariation") or {}).get("sku")) \
+        or short_name(p.get("title") or "", None, k[0] if k else None)
+    return n, gender_of(n)
+
+
+def build_text(o: dict, slot: str, items: Optional[list] = None, named: bool = False) -> str:
+    """named=True (повторна клієнтка) — називаємо конкретний засіб («як вам крем Bio Renaturation Repair?»),
+    бо вдома в неї вже можуть бути інші наші креми (власник 07.12.2026). Два засоби одного типу — теж з назвами."""
     hello = "Доброго вечора" if slot == "evening" else "Доброго дня"
     items = order_items(o) if items is None else items
     if len(items) == 1:
-        k = kind_of(items[0].get("title"))
-        noun, g = k if k else ("засіб", "m")
+        if named:
+            noun, g = _named(items[0])
+        else:
+            k = kind_of(items[0].get("title"))
+            noun, g = k if k else ("засіб", "m")
         return TEXT_ONE.format(hello=hello, noun=noun, adj=ADJ[g])
     if len(items) == 2:
         ks = [kind_of(p.get("title")) for p in items]
-        if all(ks) and ks[0][0] != ks[1][0]:
+        if named or (all(ks) and ks[0][0] == ks[1][0]):
+            nouns = " і ".join(_named(p)[0] for p in items)
+        elif all(ks):
             nouns = f"{ks[0][0]} і {ks[1][0]}"
         else:
             nouns = "засоби"
@@ -487,7 +502,7 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
                 continue
             seen_chats.add(cid)
             g = group_of(cid)
-            text = build_text(o, slot, ask_items)
+            text = build_text(o, slot, ask_items, named=bool(prev))
             row = {**base, "grp": g, "slot": slot, "decision": "send" if g == "A" else "control",
                    "reason": why, "message": text if g == "A" else None}
             if g == "A" and m == "live" and not dry and sent < max_sends:
