@@ -115,7 +115,11 @@ def test_named_texts():
 
 
 def test_again_text():
-    t = build_text(o("Крем для регенерації та омолодження шкіри Bio Renaturation Repair Cream Usolab, 20 мл"), "morning", named=True, again=True)
+    t = build_text(o("Крем для регенерації та омолодження шкіри Bio Renaturation Repair Cream Usolab, 20 мл"), "morning", named=True, again=1)
     assert t == "Доброго дня! 🌸\nЯк вам крем Bio Renaturation Repair? Чи все сподобалось — текстура, відчуття на шкірі? 😊"
-    t = build_text(o("Крем A", "Крем B", "Тонер C"), "evening", again=True)
+    assert "Підкажіть, як вам" in build_text(o("Маска Bio Tone Up Whitening Mask Usolab"), "morning", again=2)
+    t4 = build_text(o("Маска Bio Tone Up Whitening Mask Usolab"), "morning", again=3)
+    assert "маска Bio Tone Up Whitening? Чи приємна у використанні" in t4 and t4.endswith("💛")
+    assert "🌸" in build_text(o("Маска Bio Tone Up Whitening Mask Usolab"), "morning", again=4)  # по колу
+    t = build_text(o("Крем A", "Крем B", "Тонер C"), "evening", again=1)
     assert t.startswith("Доброго вечора! 🌸") and "домашній догляд" in t
