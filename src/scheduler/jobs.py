@@ -142,6 +142,11 @@ def setup_scheduler() -> AsyncIOScheduler:
                           id="after_delivery_evening", replace_existing=True, misfire_grace_time=8 * 60)
         scheduler.add_job(after_delivery_watch_job, CronTrigger(hour="8-22", minute="*/15", timezone=KIEV_TZ),
                           id="after_delivery_watch", replace_existing=True, misfire_grace_time=10 * 60)
+    # «Ваше замовлення відправлено ✅ + ТТН» (з 07.12.2026): щойно НП прийняла посилку. SHIPPED_MODE: off | shadow | live.
+    from src.followup.shipped import shipped_job, mode as shipped_mode
+    if shipped_mode() != "off":
+        scheduler.add_job(shipped_job, CronTrigger(hour="9-21", minute="5,35", timezone=KIEV_TZ),
+                          id="shipped_notice", replace_existing=True, misfire_grace_time=20 * 60)
     # daily_ads_sheet_job більше НЕ окремим cron — write_daily_sums_to_sheet
     # тепер викликається інлайн наприкінці send_daily_ads_report (05:20),
     # щоб уникнути конкуренції за Sitniks API rate-limit.
