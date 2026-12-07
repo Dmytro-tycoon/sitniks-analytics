@@ -34,6 +34,8 @@ TEXT = ("Доброго дня.😊 Скажіть будь ласка, як в�
 # 1–2 засоби — як у ручних повідомленнях менеджерок («як вам маска? … чи комфортна …»)
 TEXT_ONE = "{hello}.😊\nСкажіть будь ласка, як вам {noun}? Цікавить, чи {adj} по текстурі і у використанні, чи все підійшло? 😊"
 TEXT_TWO = "{hello}.😊\nСкажіть будь ласка, як вам {nouns}? Цікавить, чи комфортні по текстурі і у використанні, чи все підійшло? 😊"
+# повторне питання тій самій клієнтці — інший текст, щоб не виглядало шаблонно (затвердив власник 07.12.2026)
+TEXT_AGAIN = "{hello}! 🌸\nЯк вам {noun}? Чи все сподобалось — текстура, відчуття на шкірі? 😊"
 TEXT_MANY = "{hello}.😊\nСкажіть будь ласка, як вам домашній догляд? Цікавить, чи всі засоби комфортні по текстурі і у використанні, чи все підійшло? 😊"
 ADJ = {"m": "комфортний", "f": "комфортна", "n": "комфортне", "p": "комфортні"}
 # (regex, назва, рід) — порядок важливий: специфічніше вище
@@ -106,11 +108,19 @@ def _named(p: dict) -> tuple:
     return n, gender_of(n)
 
 
-def build_text(o: dict, slot: str, items: Optional[list] = None, named: bool = False) -> str:
+def build_text(o: dict, slot: str, items: Optional[list] = None, named: bool = False, again: bool = False) -> str:
     """named=True (повторна клієнтка) — називаємо конкретний засіб («як вам крем Bio Renaturation Repair?»),
     бо вдома в неї вже можуть бути інші наші креми (власник 07.12.2026). Два засоби одного типу — теж з назвами."""
     hello = "Доброго вечора" if slot == "evening" else "Доброго дня"
     items = order_items(o) if items is None else items
+    if again:
+        if len(items) == 1:
+            noun = _named(items[0])[0]
+        elif len(items) == 2:
+            noun = " і ".join(_named(p)[0] for p in items)
+        else:
+            noun = "домашній догляд"
+        return TEXT_AGAIN.format(hello=hello, noun=noun)
     if len(items) == 1:
         if named:
             noun, g = _named(items[0])
@@ -213,6 +223,18 @@ def logged_orders(ids: list) -> set:
         res = _db().table("after_delivery_log").select("order_id").in_("order_id", ids[i:i + 200]).execute()
         out |= {r["order_id"] for r in (res.data or [])}
     return out
+
+
+def ever_sent_chat_ids() -> set:
+    """Чати, яким «Як вам догляд?» уже колись надсилали (для другого варіанта тексту)."""
+    out, off = set(), 0
+    while True:
+        res = _db().table("after_delivery_log").select("chat_id").eq("sent_ok", True).range(off, off + 999).execute()
+        rows = res.data or []
+        out |= {r["chat_id"] for r in rows if r.get("chat_id")}
+        if len(rows) < 1000:
+            return out
+        off += 1000
 
 
 def recent_chat_ids(days: int) -> set:
@@ -420,6 +442,7 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
         cand = [o for o in cand if str(o["id"]) not in done]
         np = await np_receipts([(o["delivery"]["billOfLading"], (o.get("client") or {}).get("phone")) for o in cand])
         recent = recent_chat_ids(REPEAT_DAYS)
+        ever = ever_sent_chat_ids()
         idx = None
         seen_chats: set = set()
         sent = 0
@@ -502,7 +525,11 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
                 continue
             seen_chats.add(cid)
             g = group_of(cid)
-            text = build_text(o, slot, ask_items, named=bool(prev))
+            # уже питали раніше (бот або менеджерка вручну до цього замовлення) — другий варіант тексту
+            again = cid in ever or any(
+                x.get("managerName") and x.get("createdAt") and _ts(x["createdAt"]) < created and ASKED.search(x.get("text") or "")
+                for x in msgs)
+            text = build_text(o, slot, ask_items, named=bool(prev), again=again)
             row = {**base, "grp": g, "slot": slot, "decision": "send" if g == "A" else "control",
                    "reason": why, "message": text if g == "A" else None}
             if g == "A" and m == "live" and not dry and sent < max_sends:

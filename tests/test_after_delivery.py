@@ -112,3 +112,10 @@ def test_named_texts():
     t = build_text(o("Крем для регенерації та омолодження шкіри Bio Renaturation Repair Cream Usolab, 20 мл",
                      "Оновлюючий регенеруючий крем з ретинолом Bio Intensive Regenerate Retinol Cream Usolab, 30 мл"), "morning")
     assert "крем Bio Renaturation Repair і крем Bio Intensive Regenerate" in t
+
+
+def test_again_text():
+    t = build_text(o("Крем для регенерації та омолодження шкіри Bio Renaturation Repair Cream Usolab, 20 мл"), "morning", named=True, again=True)
+    assert t == "Доброго дня! 🌸\nЯк вам крем Bio Renaturation Repair? Чи все сподобалось — текстура, відчуття на шкірі? 😊"
+    t = build_text(o("Крем A", "Крем B", "Тонер C"), "evening", again=True)
+    assert t.startswith("Доброго вечора! 🌸") and "домашній догляд" in t
