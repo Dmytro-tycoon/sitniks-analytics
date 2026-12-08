@@ -147,6 +147,11 @@ def setup_scheduler() -> AsyncIOScheduler:
     if shipped_mode() != "off":
         scheduler.add_job(shipped_job, CronTrigger(hour="9-21", minute="5,35", timezone=KIEV_TZ),
                           id="shipped_notice", replace_existing=True, misfire_grace_time=20 * 60)
+    # Дотиск «замовкла посеред розмови» (з 08.12.2026, A/B). SILENT_MID_MODE: off | shadow (default) | live.
+    from src.followup.silent_mid import silent_mid_job, mode as silent_mid_mode
+    if silent_mid_mode() != "off":
+        scheduler.add_job(silent_mid_job, CronTrigger(hour="11,17", minute=15, timezone=KIEV_TZ),
+                          id="silent_mid", replace_existing=True, misfire_grace_time=30 * 60)
     # daily_ads_sheet_job більше НЕ окремим cron — write_daily_sums_to_sheet
     # тепер викликається інлайн наприкінці send_daily_ads_report (05:20),
     # щоб уникнути конкуренції за Sitniks API rate-limit.

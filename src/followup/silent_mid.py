@@ -1,0 +1,356 @@
+"""Дотиск «замовкла посеред розмови» (Instagram skin.one.ua) — A/B-тест.
+
+Погоджено з власником 08.12.2026 (аналіз 28.11–06.12: 172 таких чати за 9 днів, нагадали лише 19%):
+- кандидат = новий IG-чат (≤7 днів), клієнтка ВЕЛА розмову (писала щось, крім кнопки реклами, після
+  першої відповіді), останнє слово за нами, тиша ≥20 год, вікно Instagram ще відкрите;
+- не пишемо: є замовлення; клієнтка сказала «подумаю / пізніше / ні / дорого»; менеджерка вже нагадала;
+  крок оплати / даних на відправку / «чекати 3–5 днів» (менеджерки ведуть самі); анкета з питаннями
+  про шкіру (власник 08.12 змінює шаблон на одне питання і міряє окремо); чат уже в дотиску «ціна»;
+- текст за кроком, на якому зупинилась (затверджено 08.12, TEXT_*), одне повідомлення на чат назавжди;
+- група A — пишемо, група B — контроль (нічого); паузи 20–60 с; звіт кожного проходу — у «Чернетки».
+
+Режими (env SILENT_MID_MODE): off | shadow (за замовчуванням — нічого не надсилає, лише журнал і звіт) | live.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Optional
+
+import pytz
+
+from src.followup.after_delivery import KYIV, WINDOW_H, _is_client, _ts, notify_text
+
+IG_OWNER = "skin.one.ua"
+CHAT_AGE_DAYS = 7
+MIN_SILENCE_H = 20
+WINDOW_SAFETY_H = 2
+REMINDER_GAP_H = 3        # повідомлення менеджерки через 3+ год після її відповіді = вже нагадала
+SEND_HOURS = (10, 20)     # [з, до) за Києвом
+MAX_SENDS_PER_RUN = 40
+
+TEXT_TRY = ("{hello}! 🌸\nПідкажіть, будь ласка, чи вдалося вам визначитися? 😊 "
+            "Якщо є сумніви, із задоволенням допоможу обрати, з чого краще почати 🤍")
+TEXT_VOLUME = ("{hello}! ✨\nПідкажіть, будь ласка, чи актуальне ще для вас питання щодо {product}? 😊 "
+               "Для першого знайомства раджу {volume} за {price} грн: цього вистачить, щоб оцінити результат 🌷")
+TEXT_CONSULT = ("{hello}! 🌿\nПідкажіть, будь ласка, чи залишились у вас ще питання щодо {product}? 😊 "
+                "Буду рада допомогти 💛")
+
+QUICK = re.compile(r"^(хочу догляд|яка вартість|скільки коштує|ціна|хочу дізнатись більше|детальніше|"
+                   r"хочу знижку|розкажіть більше)\W*$", re.I)
+NO = re.compile(r"подума|не треба|не потрібн|ні,? дякую|^\s*(ні|нет)\b|^\s*дякую\W*$|дякую за (інформацію|відповідь|консультац)"
+                r"|дорого|не цікав|пізніше|через (тиждень|місяць|кілька)|наступного (разу|місяця)|поки (що )?(ні|не)"
+                r"|не визначил|відмов|не буду|зарплат|порадитись|напишу (вам|пізніше|сама)|не зараз|не на часі"
+                r"|^\s*(зрозуміл\w*|добре|ок|гаразд)\W*дякую\W*$|дякую,? але|це не те", re.I)
+DONE = re.compile(r"оформили замовлення|замовлення оформлен|очікуйте на повідомлення про відправку|оплату отримал", re.I)
+PRICE_FU = re.compile(r"Хочете, підкажу, чи підійде")
+
+# крок за ОСТАННІМ питанням менеджерки (порядок важливий)
+STOPS = [
+    ("payment", r"реквізит|IBAN|\bUA\d{10}|скрін|оплат|переказ|накладен|передоплат"),
+    ("delivery", r"ПІБ|відділенн|нова пошта|адрес|дані для відправ|номер телефону"),
+    ("wait", r"3-5|3–5|під замовлення|від виробника"),
+    ("volume", r"об['’ʼ]?єм|мініатюр|розпив|скільки мл|який варіант"),
+    ("try", r"бажаєте|спробу|оформ|замовля|берете|беремо|почнемо з"),
+    ("anketa", r"питан|тип шкіри|вік\??|фото|анкет|розкажіть|опишіть|використову|турбує|розраховуєте"),
+]
+STOPS = [(n, re.compile(p, re.I)) for n, p in STOPS]
+SKIP_STOPS = {"payment": "крок оплати — веде менеджерка", "delivery": "дані на відправку — веде менеджерка",
+              "wait": "«чекати 3–5 днів» — веде менеджерка", "anketa": "анкета — окремий тест шаблону"}
+STOP_UA = {"try": "«бажаєте спробувати?»", "volume": "вибір об'єму", "consult": "консультація"}
+
+# у пам'яті процесу: чати, які не зміняться без нового повідомлення (не перечитуємо кожен прохід)
+_STATIC_REASONS = {"немає розмови", "лише кнопка реклами — не розмова", "останнє слово за клієнткою"}
+_seen: dict = {}   # chat_id → lastMessageCreatedAt
+
+VOL_PRICE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мл|ml|г)\.?\s*[-–—:]\s*(\d[\d\s]*)\s*(?:грн|₴)", re.I)
+
+
+def mode() -> str:
+    m = (os.getenv("SILENT_MID_MODE") or "shadow").strip().lower()
+    return m if m in ("off", "shadow", "live") else "shadow"
+
+
+def group_of(chat_id: str) -> str:
+    return "A" if int(hashlib.sha1(("sm:" + chat_id).encode()).hexdigest(), 16) % 2 == 0 else "B"
+
+
+def stop_of(text: str) -> str:
+    for n, p in STOPS:
+        if p.search(text or ""):
+            return n
+    return "consult"
+
+
+def smallest_offer(texts: list) -> Optional[tuple]:
+    """Найменший об'єм із цін менеджерки: ('10 мл', '463')."""
+    best = None
+    for t in texts:
+        for v, unit, price in VOL_PRICE.findall(t or ""):
+            vol = float(v.replace(",", "."))
+            if best is None or vol < best[0]:
+                best = (vol, f"{v} {unit.lower().replace('ml', 'мл')}", re.sub(r"\s", "", price))
+    return (best[1], best[2]) if best else None
+
+
+def hello(now: datetime) -> str:
+    return "Доброго вечора" if now.astimezone(KYIV).hour >= 18 else "Доброго дня"
+
+
+def render(stop: str, now: datetime, product: Optional[str] = None, offer: Optional[tuple] = None) -> tuple:
+    """→ (текст, фактичний варіант). Без назви або ціни для «об'єму» — текст «чи вдалося визначитися»."""
+    h = hello(now)
+    if stop == "volume" and product and offer:
+        return TEXT_VOLUME.format(hello=h, product=product, volume=offer[0], price=offer[1]), "volume"
+    if stop == "consult":
+        return TEXT_CONSULT.format(hello=h, product=product or "догляду"), "consult"
+    return TEXT_TRY.format(hello=h), "try"
+
+
+@dataclass
+class Verdict:
+    ok: bool
+    reason: str
+    final: bool = False            # рішення остаточне (пишемо в журнал і більше не перевіряємо)
+    stop: Optional[str] = None
+    client_last: Optional[datetime] = None
+    block_at: Optional[datetime] = None
+    manager_texts: list = field(default_factory=list)
+    last_client_text: str = ""
+
+
+def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
+    msgs = sorted((m for m in msgs if (m.get("messageScope") or "standard") == "standard"
+                   and m.get("createdAt") and not m.get("isDeleted")), key=lambda m: m["createdAt"])
+    if has_order:
+        return Verdict(False, "має замовлення", final=True)
+    cl = [m for m in msgs if _is_client(m, uid)]
+    first_out = next((m for m in msgs if not _is_client(m, uid)), None)
+    if not cl or not first_out:
+        return Verdict(False, "немає розмови")
+    engaged = any(_ts(m["createdAt"]) > _ts(first_out["createdAt"])
+                  and not QUICK.match((m.get("text") or "").strip()) for m in cl)
+    if not engaged:
+        return Verdict(False, "лише кнопка реклами — не розмова")
+    last_c = cl[-1]
+    lc_at = _ts(last_c["createdAt"])
+    block = [m for m in msgs if not _is_client(m, uid) and _ts(m["createdAt"]) > lc_at]
+    if not block:
+        return Verdict(False, "останнє слово за клієнткою")
+    lc_text = (last_c.get("text") or "").strip()
+    if NO.search(lc_text):
+        return Verdict(False, "клієнтка: подумаю / пізніше / ні", final=True)
+    b_at = _ts(block[0]["createdAt"])
+    texts = [(m.get("text") or "").strip() for m in block]
+    if any(PRICE_FU.search(t) for t in texts):
+        return Verdict(False, "уже дотиск «ціна»", final=True)
+    if any(_ts(m["createdAt"]) - b_at >= timedelta(hours=REMINDER_GAP_H) for m in block):
+        return Verdict(False, "менеджерка вже нагадала", final=True)
+    full = " | ".join(t for t in texts if t)
+    if DONE.search(full):
+        return Verdict(False, "замовлення оформлено в чаті", final=True)
+    reply = [t for t in texts if t]
+    lastq = next((t for t in reversed(reply) if "?" in t), reply[-1] if reply else "")
+    stop = stop_of(lastq) if lastq else "consult"
+    v = Verdict(False, "", stop=stop, client_last=lc_at, block_at=b_at, last_client_text=lc_text,
+                manager_texts=[(m.get("text") or "") for m in msgs if not _is_client(m, uid)])
+    if stop in SKIP_STOPS:
+        v.reason, v.final = SKIP_STOPS[stop], True
+        return v
+    if now - b_at < timedelta(hours=MIN_SILENCE_H):
+        v.reason = "ще рано (<20 год тиші)"
+        return v
+    if now > lc_at + timedelta(hours=WINDOW_H - WINDOW_SAFETY_H):
+        v.reason, v.final = "вікно Instagram закрите", True
+        return v
+    v.ok, v.reason = True, "кандидат"
+    return v
+
+
+# ---------- назва засобу (родовий відмінок: «щодо крему …») ----------
+
+_PRODUCT_PROMPT = (
+    "Нижче повідомлення менеджерки магазину косметики клієнтці в Instagram (найсвіжіші в кінці). "
+    "Визнач ОДИН засіб, який обговорювали останнім. Поверни тільки JSON "
+    '{"product": "<коротка назва в родовому відмінку, щоб читалось «питання щодо …», '
+    'напр. «крему з вітаміном К USOLAB» або «сироватки Azulene Cica»>"} '
+    'або {"product": null}, якщо засобів кілька (набір/догляд з кількох) чи назва незрозуміла. Не вигадуй.'
+)
+
+
+async def extract_product(manager_texts: list) -> Optional[str]:
+    from src.config import settings
+    if not settings.ANTHROPIC_API_KEY:
+        return None
+    text = "\n---\n".join(t for t in manager_texts if t.strip())[-6000:]
+    if not text:
+        return None
+    try:
+        from anthropic import AsyncAnthropic
+        client = AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
+        resp = await client.messages.create(
+            model="claude-opus-5-5", max_tokens=1024, output_config={"effort": "low"},
+            system=_PRODUCT_PROMPT, messages=[{"role": "user", "content": text}],
+        )
+        if resp.stop_reason == "refusal":
+            return None
+        raw = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
+        m = re.search(r"\{.*\}", raw, re.S)
+        name = (json.loads(m.group(0)).get("product") if m else None) or None
+        if name and 2 <= len(name) <= 60 and "\n" not in name:
+            name = re.sub(r"\s*\(.*?\)", "", name).strip().strip("\"' ")
+            if name.count("«") > name.count("»"):
+                name += "»"
+            return name or None
+    except Exception as e:  # noqa: BLE001
+        print(f"[silent_mid] product extraction failed: {e}")
+    return None
+
+
+# ---------- журнал (Supabase analytics, таблиця silent_mid_log) ----------
+
+def _db():
+    from src.database.supabase_client import get_client
+    return get_client()
+
+
+def logged(table: str, chat_ids: list) -> set:
+    out = set()
+    for i in range(0, len(chat_ids), 200):
+        res = _db().table(table).select("chat_id").in_("chat_id", chat_ids[i:i + 200]).execute()
+        out |= {r["chat_id"] for r in (res.data or [])}
+    return out
+
+
+def log_row(row: dict):
+    _db().table("silent_mid_log").upsert(row, on_conflict="chat_id").execute()
+
+
+# ---------- прохід ----------
+
+async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = False) -> dict:
+    """dry=True — без годин роботи, журналу, відправки і звіту (лише показати)."""
+    import asyncio
+    from src.sitniks.client import SitniksClient
+
+    m = mode()
+    now = now or datetime.now(pytz.utc)
+    stats: dict = {"mode": m, "checked": 0, "reasons": {}, "A": [], "B": [], "errors": []}
+    if m == "off":
+        return stats
+    h = now.astimezone(KYIV).hour
+    if not dry and not (SEND_HOURS[0] <= h < SEND_HOURS[1]):
+        return stats
+    sc = SitniksClient()
+    try:
+        chats = await sc.get_all_chats(now - timedelta(days=CHAT_AGE_DAYS), now, by_first_message=True)
+        chats = [c for c in chats if c.get("ownerName") == IG_OWNER and c.get("initialSource") == "instagram"
+                 and c.get("lastMessageCreatedAt")
+                 and timedelta(hours=MIN_SILENCE_H) <= now - _ts(c["lastMessageCreatedAt"]) <= timedelta(hours=WINDOW_H)]
+        ids = [c["id"] for c in chats]
+        done = logged("silent_mid_log", ids) | logged("followup_log", ids)
+        chats = [c for c in chats if c["id"] not in done]
+        with_order: set = set()
+        if chats:
+            orders = await sc.get_orders(now - timedelta(days=CHAT_AGE_DAYS + 3), now + timedelta(days=1))
+            with_order = {o.get("chatId") for o in orders if o.get("chatId")}
+        sent = 0
+        for c in chats:
+            if _seen.get(c["id"]) == c["lastMessageCreatedAt"]:
+                continue
+            stats["checked"] += 1
+            try:
+                msgs = await sc.get_chat_messages(c["id"])
+            except Exception as e:  # noqa: BLE001 — наступний прохід
+                stats["errors"].append(f"{c.get('userName')}: чат не прочитався ({type(e).__name__})")
+                continue
+            await asyncio.sleep(0.3)
+            v = classify(msgs, c.get("userId"), c["id"] in with_order, now)
+            stats["reasons"][v.reason] = stats["reasons"].get(v.reason, 0) + 1
+            base = {"chat_id": c["id"], "mode": m, "manager": c.get("assignedManagerName"),
+                    "client_name": c.get("userName"), "stop": v.stop, "reason": v.reason,
+                    "last_client": (v.last_client_text or "")[:300] or None,
+                    "client_last_at": v.client_last.isoformat() if v.client_last else None,
+                    "block_at": v.block_at.isoformat() if v.block_at else None, "found_at": now.isoformat()}
+            if not v.ok:
+                if v.reason in _STATIC_REASONS:
+                    _seen[c["id"]] = c["lastMessageCreatedAt"]
+                if v.final and not dry:
+                    log_row({**base, "decision": "skip"})
+                continue
+            g = group_of(c["id"])
+            row = {**base, "grp": g, "decision": "send" if g == "A" else "control",
+                   "product": None, "message": None, "variant": None, "sent_at": None, "sent_ok": None, "error": None}
+            if g == "A":
+                product = await extract_product(v.manager_texts) if v.stop in ("volume", "consult") else None
+                offer = smallest_offer(v.manager_texts) if v.stop == "volume" else None
+                text, variant = render(v.stop, now, product, offer)
+                row.update(product=product, message=text, variant=variant)
+                if m == "live" and not dry and sent < MAX_SENDS_PER_RUN:
+                    try:
+                        if sent:
+                            from src.followup.pacing import human_pause
+                            await human_pause()   # правило власника: по одній, 20–60 с
+                        await sc.send_message(c["id"], text)
+                        row.update(sent_at=datetime.now(pytz.utc).isoformat(), sent_ok=True)
+                        sent += 1
+                    except Exception as e:  # noqa: BLE001
+                        row.update(sent_ok=False, error=str(e)[:300])
+                        stats["errors"].append(f"{c.get('userName')}: {str(e)[:150]}")
+                        stats[g].append(row)
+                        continue   # не логуємо — спробуємо наступним проходом
+            if not dry:
+                log_row(row)
+            stats[g].append(row)
+    finally:
+        await sc.close()
+    if notify and not dry and (stats["A"] or stats["B"] or stats["errors"]):
+        for part in report_parts(stats, now):
+            await notify_text(part)
+    return stats
+
+
+def report_parts(stats: dict, now: datetime, limit: int = 3900) -> list:
+    """Звіт частинами ≤ limit символів (Telegram обрізає довші)."""
+    parts, cur = [], ""
+    for line in report_text(stats, now).split("\n\n"):
+        if cur and len(cur) + len(line) + 2 > limit:
+            parts.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n\n{line}" if cur else line
+    if cur:
+        parts.append(cur)
+    return [p[:limit] for p in parts]
+
+
+def report_text(stats: dict, now: datetime) -> str:
+    from src.price_agent.agent import sitniks_link
+    t = now.astimezone(KYIV).strftime("%d.%m %H:%M")
+    live = stats["mode"] == "live"
+    head = "💬 Дотиск «замовкла посеред розмови»" if live else \
+        "👻 Дотиск «замовкла посеред розмови» (тіньовий режим — нічого НЕ надіслано)"
+    lines = [f"{head} · {t}", f"Перевірено чатів: {stats['checked']} · група A: {len(stats['A'])} · контроль B: {len(stats['B'])}"]
+    for r in stats["A"]:
+        verb = "✅ надіслано" if r.get("sent_ok") else ("⚠️ помилка" if r.get("sent_ok") is False else "надіслав би")
+        lines.append(f"\n• {r['client_name'] or '—'} ({r['manager'] or '—'}, зупинилась: {STOP_UA.get(r['stop'], r['stop'])}) — {verb} · "
+                     f"{sitniks_link(r['chat_id'])}\n  Клієнтка: «{(r.get('last_client') or '')[:80]}»\n  «{r['message']}»")
+    if stats["B"]:
+        lines.append("\nКонтроль (нічого не пишемо): " + ", ".join((r["client_name"] or "—") for r in stats["B"]))
+    if stats["errors"]:
+        lines.append("\n⚠️ " + "; ".join(stats["errors"][:5]))
+    return "\n".join(lines)
+
+
+async def silent_mid_job():
+    try:
+        res = await run()
+        if res["checked"]:
+            print(f"[silent_mid] {res['mode']} checked={res['checked']} A={len(res['A'])} B={len(res['B'])} "
+                  f"reasons={res['reasons']} errors={len(res['errors'])}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[silent_mid] FAILED: {e}", flush=True)
