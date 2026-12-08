@@ -65,3 +65,9 @@ def test_evening_hello():
 def test_polite_closure_is_no():
     for t in ("Зрозуміла, дякую", "Дякую, але це не те, що мамі сподобається"):
         assert sm.classify(_chat(["Ось ціни 10 мл - 463 грн"], client_last=t), UID, False, NOW).reason.startswith("клієнтка")
+
+
+def test_single_volume_text():
+    assert sm.smallest_offer(["Пакування виробника 50 мл - 800 грн"]) is None
+    text, var = sm.render("volume", NOW, "флюїду «Азеламід»", None)
+    assert var == "single" and "оформлю його для вас або підберу схожий засіб" in text

@@ -37,6 +37,8 @@ TEXT_TRY = ("{hello}! 🌸\nПідкажіть, будь ласка, чи вда
             "Якщо є сумніви, із задоволенням допоможу обрати, з чого краще почати 🤍")
 TEXT_VOLUME = ("{hello}! ✨\nПідкажіть, будь ласка, чи актуальне ще для вас питання щодо {product}? 😊 "
                "Для першого знайомства раджу {volume} за {price} грн: цього вистачить, щоб оцінити результат 🌷")
+TEXT_SINGLE = ("{hello}! ✨\nПідкажіть, будь ласка, чи актуальне ще для вас питання щодо {product}? 😊 "
+               "Із задоволенням оформлю його для вас або підберу схожий засіб, якщо хочеться інший варіант 🌷")
 TEXT_CONSULT = ("{hello}! 🌿\nПідкажіть, будь ласка, чи залишились у вас ще питання щодо {product}? 😊 "
                 "Буду рада допомогти 💛")
 
@@ -87,14 +89,15 @@ def stop_of(text: str) -> str:
 
 
 def smallest_offer(texts: list) -> Optional[tuple]:
-    """Найменший об'єм із цін менеджерки: ('10 мл', '463')."""
-    best = None
+    """Найменший об'єм із цін менеджерки: ('10 мл', '463'); None, якщо об'єм лише один (немає з чого обирати)."""
+    best, vols = None, set()
     for t in texts:
         for v, unit, price in VOL_PRICE.findall(t or ""):
             vol = float(v.replace(",", "."))
+            vols.add(vol)
             if best is None or vol < best[0]:
                 best = (vol, f"{v} {unit.lower().replace('ml', 'мл')}", re.sub(r"\s", "", price))
-    return (best[1], best[2]) if best else None
+    return (best[1], best[2]) if best and len(vols) > 1 else None
 
 
 def hello(now: datetime) -> str:
@@ -106,6 +109,8 @@ def render(stop: str, now: datetime, product: Optional[str] = None, offer: Optio
     h = hello(now)
     if stop == "volume" and product and offer:
         return TEXT_VOLUME.format(hello=h, product=product, volume=offer[0], price=offer[1]), "volume"
+    if stop == "volume" and product:
+        return TEXT_SINGLE.format(hello=h, product=product), "single"   # власник 08.12: один об'єм — варіант А
     if stop == "consult":
         return TEXT_CONSULT.format(hello=h, product=product or "догляду"), "consult"
     return TEXT_TRY.format(hello=h), "try"
