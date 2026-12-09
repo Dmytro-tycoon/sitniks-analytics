@@ -43,15 +43,22 @@ TEXT_SINGLE = ("{hello}! ✨\nПідкажіть, будь ласка, чи ак
 TEXT_NEED_INFO = ("{hello}! 🤍\nЗорієнтуйте, будь ласка, які основні проблеми вас турбують? 😊 "
                   "Так я зможу підібрати для вас найкращий догляд 🌷")
 PRICE_SENT = re.compile(r"\d[\d\s.,]*\s*(грн|₴)", re.I)
+# власник 09.12: менеджерка поставила питання, клієнтка не відповіла — м'яко нагадати про нього
+TEXT_QUESTION = ("{hello}! 🤍\nПідкажіть, будь ласка, коли вам буде зручно, відповідь на моє попереднє питання 😊 "
+                 "Так я зможу підібрати для вас найкращий варіант 🌷")
+# власник 09.12: клієнтка вже обрала, менеджерка спитала «Рахуємо? / Порахувати вам?»
+TEXT_ORDER = ("{hello}! ✨\nПідкажіть, будь ласка, чи оформлюємо для вас замовлення? 😊 "
+              "Із задоволенням порахую суму й підготую все до відправки 🌷")
 TEXT_CONSULT = ("{hello}! 🌿\nПідкажіть, будь ласка, чи залишились у вас ще питання щодо {product}? 😊 "
                 "Буду рада допомогти 💛")
 
 QUICK = re.compile(r"^(хочу догляд|яка вартість|скільки коштує|ціна|хочу дізнатись більше|детальніше|"
                    r"хочу знижку|розкажіть більше)\W*$", re.I)
-NO = re.compile(r"подума|не треба|не потрібн|ні,? дякую|^\s*(ні|нет)\b|^\s*дякую\W*$|дякую за (інформацію|відповідь|консультац)"
-                r"|дорого|не цікав|пізніше|через (тиждень|місяць|кілька)|наступного (разу|місяця)|поки (що )?(ні|не)"
-                r"|не визначил|відмов|не буду|зарплат|порадитись|напишу (вам|пізніше|сама)|не зараз|не на часі"
-                r"|^\s*(зрозуміл\w*|добре|ок|гаразд)\W*дякую\W*$|дякую,? але|це не те", re.I)
+NO = re.compile(r"подума|\bне\s+треба|\bне\s+потрібн|\bні,? дякую|^\s*(ні|нет)\b|^\s*дякую\W*$|дякую за (інформацію|відповідь|консультац)"
+                r"|дорого|\bне\s+цікав|пізніше|через (тиждень|місяць|кілька)|наступного (разу|місяця)|\bпоки (що )?(ні|не)\b"
+                r"|\bне\s+визначил|відмов|\bне\s+буду\b|зарплат|порадитись|напишу (вам|пізніше|сама)|\bне\s+зараз|\bне\s+на\s+часі"
+                r"|^\s*(зрозуміл\w*|добре|ок|гаразд)\W*дякую\W*$|дякую,? але|\bце\s+не\s+те\b|коли буде\s+(якась\s+)?акці", re.I)
+NO_LOOKBACK_H = 6   # відмову шукаємо в усіх повідомленнях клієнтки за 6 год до її останнього (власник 09.12)
 DONE = re.compile(r"оформили замовлення|замовлення оформлен|очікуйте на повідомлення про відправку|оплату отримал", re.I)
 PRICE_FU = re.compile(r"Хочете, підкажу, чи підійде")
 
@@ -60,6 +67,7 @@ STOPS = [
     ("payment", r"реквізит|IBAN|\bUA\d{10}|скрін|оплат|переказ|накладен|передоплат"),
     ("delivery", r"ПІБ|відділенн|нова пошта|адрес|дані для відправ|номер телефону"),
     ("wait", r"3-5|3–5|під замовлення|від виробника"),
+    ("order", r"рахуємо|порахувати(\s+(вам|для вас))?\s*\?|оформлюємо|оформляємо|оформити\s+(вам|для вас)"),
     ("volume", r"об['’ʼ]?єм|мініатюр|розпив|скільки мл|який варіант"),
     ("try", r"бажаєте|спробу|оформ|замовля|берете|беремо|почнемо з"),
     ("anketa", r"питан|тип шкіри|вік\??|фото|анкет|розкажіть|опишіть|використову|турбує|розраховуєте"),
@@ -68,13 +76,14 @@ STOPS = [(n, re.compile(p, re.I)) for n, p in STOPS]
 SKIP_STOPS = {"payment": "крок оплати — веде менеджерка", "delivery": "дані на відправку — веде менеджерка",
               "wait": "«чекати 3–5 днів» — веде менеджерка", "anketa": "анкета — окремий тест шаблону"}
 STOP_UA = {"try": "«бажаєте спробувати?»", "volume": "вибір об'єму", "consult": "консультація",
-           "need_info": "догляд ще не підібрали"}
+           "need_info": "догляд ще не підібрали", "question": "питання менеджерки без відповіді",
+           "order": "«рахуємо?» — обрала"}
 
 # у пам'яті процесу: чати, які не зміняться без нового повідомлення (не перечитуємо кожен прохід)
 _STATIC_REASONS = {"немає розмови", "лише кнопка реклами — не розмова", "останнє слово за клієнткою"}
 _seen: dict = {}   # chat_id → lastMessageCreatedAt
 
-VOL_PRICE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мл|ml|г)\.?\s*[-–—:]\s*(\d[\d\s]*)\s*(?:грн|₴)", re.I)
+VOL_PRICE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мл|ml|г)\.?\s*[-–—:]?\s*(\d[\d\s]*?)\s*(?:грн|₴)", re.I)
 
 
 def mode() -> str:
@@ -112,6 +121,10 @@ def hello(now: datetime) -> str:
 def render(stop: str, now: datetime, product: Optional[str] = None, offer: Optional[tuple] = None) -> tuple:
     """→ (текст, фактичний варіант). Без назви або ціни для «об'єму» — текст «чи вдалося визначитися»."""
     h = hello(now)
+    if stop == "order":
+        return TEXT_ORDER.format(hello=h), "order"
+    if stop == "question":
+        return TEXT_QUESTION.format(hello=h), "question"
     if stop == "need_info":
         return TEXT_NEED_INFO.format(hello=h), "need_info"
     if stop == "volume" and product and offer:
@@ -154,7 +167,8 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
     if not block:
         return Verdict(False, "останнє слово за клієнткою")
     lc_text = (last_c.get("text") or "").strip()
-    if NO.search(lc_text):
+    recent = [(m.get("text") or "") for m in cl if lc_at - _ts(m["createdAt"]) <= timedelta(hours=NO_LOOKBACK_H)]
+    if any(NO.search(t.strip()) for t in recent):
         return Verdict(False, "клієнтка: подумаю / пізніше / ні", final=True)
     b_at = _ts(block[0]["createdAt"])
     texts = [(m.get("text") or "").strip() for m in block]
@@ -168,8 +182,10 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
     reply = [t for t in texts if t]
     lastq = next((t for t in reversed(reply) if "?" in t), reply[-1] if reply else "")
     stop = stop_of(lastq) if lastq else "consult"
+    if stop == "consult" and "?" in lastq:
+        stop = "question"   # менеджерка щось спитала, а клієнтка не відповіла — нагадуємо про питання
     out_texts = [(m.get("text") or "") for m in msgs if not _is_client(m, uid)]
-    if stop not in SKIP_STOPS and not any(PRICE_SENT.search(t) for t in out_texts):
+    if stop not in SKIP_STOPS and stop != "question" and not any(PRICE_SENT.search(t) for t in out_texts):
         stop = "need_info"   # ще нічого не порадили — питаємо, що турбує (власник 09.12)
     v = Verdict(False, "", stop=stop, client_last=lc_at, block_at=b_at, last_client_text=lc_text,
                 manager_texts=[(m.get("text") or "") for m in msgs if not _is_client(m, uid)])

@@ -83,3 +83,38 @@ def test_need_info_before_recommendation():
     assert v.ok and v.stop == "need_info"
     text, var = sm.render(v.stop, NOW)
     assert var == "need_info" and "Зорієнтуйте, будь ласка, які основні проблеми вас турбують?" in text
+
+
+def test_manager_question_unanswered():
+    msgs = _chat(["Крем 50 мл - 1895 грн", "Не зрозуміла вас ) Який саме крем цікавить ?"],
+                 client_last="Так, мені цікавий варіант із респікулом.")
+    v = sm.classify(msgs, UID, False, NOW)
+    assert v.ok and v.stop == "question"
+    assert "відповідь на моє попереднє питання" in sm.render(v.stop, NOW)[0]
+    # навіть якщо цін ще не було — нагадуємо про питання, а не «що турбує»
+    v2 = sm.classify(_chat(["Протягом дня більш жирніє чи сушиться?"], client_last="Комбінована."), UID, False, NOW)
+    assert v2.stop == "question"
+
+
+def test_ready_to_order():
+    for q in ("Рахуємо ?)", "Можна зробити 20+20+10 | Порахувати вам?"):
+        v = sm.classify(_chat(["Ціна під описом 10 мл - 375 грн", q], client_last="Под глаза 10 лицо 20"), UID, False, NOW)
+        assert v.ok and v.stop == "order", q
+        assert "чи оформлюємо для вас замовлення" in sm.render(v.stop, NOW)[0]
+    # «Бажаєте порахую набір?» — ще пропозиція, не готове замовлення
+    v = sm.classify(_chat(["Гель 50 мл - 339 грн", "Бажаєте порахую набір із міні засобів ?"]), UID, False, NOW)
+    assert v.stop == "try"
+
+
+def test_refusal_in_recent_messages_and_word_boundary():
+    msgs = [_m(30, "Ціна набору", True), _m(29.9, "Вартість: 4745 грн | Бажаєте?"),
+            _m(29.8, "Напишіть мені коли буде якась акційна пропозиція. Зараз задорого", True),
+            _m(29.7, "Можливо, бажаєте спробувати ці засоби на розпив?"),
+            _m(29.6, "Думаю що на розпив замало", True), _m(29.5, "❤️")]
+    assert sm.classify(msgs, UID, False, NOW).reason.startswith("клієнтка")
+    assert not sm.NO.search("Ще мене цікавлять ось такі крема. Є в наявності?")
+
+
+def test_prices_without_dash():
+    t = "🧴Розпив:  10 мл  230 грн 20 мл  420 грн 30 мл 560 грн  Оригінал пакування 50 мл - 800 грн"
+    assert sm.smallest_offer([t]) == ("10 мл", "230")
