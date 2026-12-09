@@ -39,6 +39,10 @@ TEXT_VOLUME = ("{hello}! ✨\nПідкажіть, будь ласка, чи ак
                "Для першого знайомства раджу {volume} за {price} грн: цього вистачить, щоб оцінити результат 🌷")
 TEXT_SINGLE = ("{hello}! ✨\nПідкажіть, будь ласка, чи актуальне ще для вас питання щодо {product}? 😊 "
                "Із задоволенням оформлю його для вас або підберу схожий засіб, якщо хочеться інший варіант 🌷")
+# власник 09.12: догляд ще НЕ підібрали (цін не надсилали) — питання з нового шаблону менеджерок
+TEXT_NEED_INFO = ("{hello}! 🤍\nЗорієнтуйте, будь ласка, які основні проблеми вас турбують? 😊 "
+                  "Так я зможу підібрати для вас найкращий догляд 🌷")
+PRICE_SENT = re.compile(r"\d[\d\s.,]*\s*(грн|₴)", re.I)
 TEXT_CONSULT = ("{hello}! 🌿\nПідкажіть, будь ласка, чи залишились у вас ще питання щодо {product}? 😊 "
                 "Буду рада допомогти 💛")
 
@@ -63,7 +67,8 @@ STOPS = [
 STOPS = [(n, re.compile(p, re.I)) for n, p in STOPS]
 SKIP_STOPS = {"payment": "крок оплати — веде менеджерка", "delivery": "дані на відправку — веде менеджерка",
               "wait": "«чекати 3–5 днів» — веде менеджерка", "anketa": "анкета — окремий тест шаблону"}
-STOP_UA = {"try": "«бажаєте спробувати?»", "volume": "вибір об'єму", "consult": "консультація"}
+STOP_UA = {"try": "«бажаєте спробувати?»", "volume": "вибір об'єму", "consult": "консультація",
+           "need_info": "догляд ще не підібрали"}
 
 # у пам'яті процесу: чати, які не зміняться без нового повідомлення (не перечитуємо кожен прохід)
 _STATIC_REASONS = {"немає розмови", "лише кнопка реклами — не розмова", "останнє слово за клієнткою"}
@@ -107,6 +112,8 @@ def hello(now: datetime) -> str:
 def render(stop: str, now: datetime, product: Optional[str] = None, offer: Optional[tuple] = None) -> tuple:
     """→ (текст, фактичний варіант). Без назви або ціни для «об'єму» — текст «чи вдалося визначитися»."""
     h = hello(now)
+    if stop == "need_info":
+        return TEXT_NEED_INFO.format(hello=h), "need_info"
     if stop == "volume" and product and offer:
         return TEXT_VOLUME.format(hello=h, product=product, volume=offer[0], price=offer[1]), "volume"
     if stop == "volume" and product:
@@ -161,6 +168,9 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
     reply = [t for t in texts if t]
     lastq = next((t for t in reversed(reply) if "?" in t), reply[-1] if reply else "")
     stop = stop_of(lastq) if lastq else "consult"
+    out_texts = [(m.get("text") or "") for m in msgs if not _is_client(m, uid)]
+    if stop not in SKIP_STOPS and not any(PRICE_SENT.search(t) for t in out_texts):
+        stop = "need_info"   # ще нічого не порадили — питаємо, що турбує (власник 09.12)
     v = Verdict(False, "", stop=stop, client_last=lc_at, block_at=b_at, last_client_text=lc_text,
                 manager_texts=[(m.get("text") or "") for m in msgs if not _is_client(m, uid)])
     if stop in SKIP_STOPS:

@@ -36,7 +36,9 @@ def test_volume_offer_and_text():
 
 
 def test_consult_text_generic():
-    v = sm.classify(_chat(["Так, це тонік )"], client_last="Гідро міст — це тонік?"), UID, False, NOW)
+    msgs = _chat(["Так, це тонік )"], client_last="Гідро міст — це тонік?")
+    msgs.insert(2, _m(29, "Гідро міст 100 мл - 890 грн"))
+    v = sm.classify(msgs, UID, False, NOW)
     assert v.ok and v.stop == "consult"
     assert "щодо догляду?" in sm.render("consult", NOW)[0]
 
@@ -71,3 +73,13 @@ def test_single_volume_text():
     assert sm.smallest_offer(["Пакування виробника 50 мл - 800 грн"]) is None
     text, var = sm.render("volume", NOW, "флюїду «Азеламід»", None)
     assert var == "single" and "оформлю його для вас або підберу схожий засіб" in text
+
+
+def test_need_info_before_recommendation():
+    msgs = [_m(30, "Хочу Догляд!", True), _m(29.8, "Зможете відповісти на декілька уточнюючих питань щодо шкіри?"),
+            _m(29.7, "Будь ласка, запитуйте.", True), _m(29.6, "1. Який у Вас тип шкіри?"),
+            _m(29.5, "Нормальна.", True), _m(29.4, "🙂чекаю ще інформацію")]
+    v = sm.classify(msgs, UID, False, NOW)
+    assert v.ok and v.stop == "need_info"
+    text, var = sm.render(v.stop, NOW)
+    assert var == "need_info" and "Зорієнтуйте, будь ласка, які основні проблеми вас турбують?" in text
