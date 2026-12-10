@@ -145,7 +145,7 @@ def setup_scheduler() -> AsyncIOScheduler:
     # «Ваше замовлення відправлено ✅ + ТТН» (з 07.12.2026): щойно НП прийняла посилку. SHIPPED_MODE: off | shadow | live.
     from src.followup.shipped import shipped_job, mode as shipped_mode
     if shipped_mode() != "off":
-        scheduler.add_job(shipped_job, CronTrigger(hour="9-21", minute="5,35", timezone=KIEV_TZ),
+        scheduler.add_job(shipped_job, CronTrigger(hour="14-21", minute="5,35", timezone=KIEV_TZ),  # власник 10.12: з 14:00 (раніше відправок немає)
                           id="shipped_notice", replace_existing=True, misfire_grace_time=20 * 60)
     # Дотиск «замовкла посеред розмови» (з 08.12.2026, A/B). SILENT_MID_MODE: off | shadow (default) | live.
     from src.followup.silent_mid import silent_mid_job, mode as silent_mid_mode
