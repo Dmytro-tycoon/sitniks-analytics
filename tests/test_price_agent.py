@@ -114,7 +114,7 @@ def test_dg_states():
 def test_dg_waits_then_answers_with_variant():
     ad = dict(AD, text="Омолоджувальне комбо FacebookОмолоджувальне комбо Facebook")
     msgs = [ad, M("Хочу Догляд!", "2026-12-01T10:00:02.000Z")]
-    logged, _ = _run_dg([dict(x) for x in msgs], 0.5)
+    logged, _ = _run_dg([dict(x) for x in msgs], 0.2)
     assert logged == []                       # ще чекаємо (може дописати ціну)
     logged, _ = _run_dg([dict(x) for x in msgs], 4, card=CARD)
     r = logged[0]

@@ -50,7 +50,7 @@ SRC_NAME = {"facebook": "Facebook", "instagram": "Instagram"}
 # тиждень з дня бойового запуску. Режим DG_AGENT_MODE: off | shadow (за замовчуванням) | live.
 DG = re.compile(r"^\s*хочу\s+догляд\W*$", re.I)
 DG_NEUTRAL = re.compile(r"^\s*(\+|так|да|вітаю|привіт\w*|здравствуйте|добр\w+\s+(день|дня|ранку|вечора|вечір))\W*$", re.I)
-WAIT_DG_MIN = 1              # чекаємо, чи не допише клієнтка (ціна → «Ціна?», інше → менеджерці); 82% питань про ціну — до 60 с (09–10.12)
+WAIT_DG_SEC = 20             # власник 10.12: 20 с (+до 10 с опитування) — чекаємо, чи не допише клієнтка (ціна → «Ціна?», інше → менеджерці)
 TEXT_DG_Q = ("З радістю допоможу підібрати догляд 🤍 Підкажіть, будь ласка, що найбільше вас турбує? "
              "(висипи / сухість / пігментація / вікові зміни / інше)")
 
@@ -426,7 +426,7 @@ class Agent:
             texts = [(x.get("text") or "").strip() for x in cl]
             st = dg_state(texts)
             if st == "dg" and dg_mode() != "off":
-                if now - _ts(cl[-1]["createdAt"]) >= timedelta(minutes=WAIT_DG_MIN):
+                if now - _ts(cl[-1]["createdAt"]) >= timedelta(seconds=WAIT_DG_SEC):
                     await self.handle_dg(sc, chat, now, None, cl[0]["createdAt"])
                 elif not catchup:
                     return   # ще чекаємо — клієнтка може дописати
@@ -439,7 +439,7 @@ class Agent:
             st = dg_state([q for q in qs if not is_ad_echo(q, title)])
             if st == "dg":
                 last = max(x["createdAt"] for x in msgs if not is_mgr(x))
-                if catchup or now - _ts(last) >= timedelta(minutes=WAIT_DG_MIN):
+                if catchup or now - _ts(last) >= timedelta(seconds=WAIT_DG_SEC):
                     await self.handle_dg(sc, chat, now, ad, ad["createdAt"])
                     self.done.add(cid)
                 return   # ще чекаємо: може дописати питання про ціну
