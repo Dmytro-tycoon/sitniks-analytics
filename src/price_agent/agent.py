@@ -44,6 +44,47 @@ ML = re.compile(r"(\d+)\s*(мл|ml)", re.I)
 
 SRC_NAME = {"facebook": "Facebook", "instagram": "Instagram"}
 
+# ---------- «Хочу Догляд!» (власник 10.12.2026) ----------
+# Агент відповідає ОДИН раз на кнопку «Хочу Догляд!»; будь-яка наступна репліка клієнтки → менеджерці
+# (та сама передача, що й у «Ціна?»). Тест власника: 50/50 «питання» vs «картка засобу з реклами»,
+# тиждень з дня бойового запуску. Режим DG_AGENT_MODE: off | shadow (за замовчуванням) | live.
+DG = re.compile(r"^\s*хочу\s+догляд\W*$", re.I)
+DG_NEUTRAL = re.compile(r"^\s*(\+|так|да|вітаю|привіт\w*|здравствуйте|добр\w+\s+(день|дня|ранку|вечора|вечір))\W*$", re.I)
+WAIT_DG_MIN = 1              # чекаємо, чи не допише клієнтка (ціна → «Ціна?», інше → менеджерці); 82% питань про ціну — до 60 с (09–10.12)
+TEXT_DG_Q = ("З радістю допоможу підібрати догляд 🤍 Підкажіть, будь ласка, що найбільше вас турбує? "
+             "(висипи / сухість / пігментація / вікові зміни / інше)")
+
+
+def dg_mode() -> str:
+    m = (os.getenv("DG_AGENT_MODE") or "shadow").strip().lower()
+    return m if m in ("off", "shadow", "live") else "shadow"
+
+
+def dg_variant(chat_id: str) -> str:
+    """Тест власника 10.12: половина чатів — питання, половина — картка засобу з реклами."""
+    return "card" if int(hashlib.sha1(("dg:" + chat_id).encode()).hexdigest(), 16) % 2 == 0 else "question"
+
+
+def is_ad_echo(t: str, title: str) -> bool:
+    """Службовий текст Sitniks із назвою реклами (у Facebook назва повторюється двічі) або пересланий пост."""
+    k, tk = ad_key(title)[:30], ad_key(t)
+    return bool(k and k in tk) or (len(t) > 250 and bool(PRICE_IN_TEXT.search(t)))
+
+
+def dg_state(texts: list) -> str:
+    """'dg' — лише «Хочу Догляд!» (+ нейтральні «+», «Так», привітання); 'other' — клієнтка написала своє; '' — нічого."""
+    meaningful = [t for t in texts if t and not DG_NEUTRAL.match(t)]
+    if not meaningful:
+        return ""
+    return "dg" if all(DG.match(t) for t in meaningful) else "other"
+
+
+def dg_reply(variant: str, card: Optional[dict]) -> tuple:
+    """→ (кроки, фактичний варіант). Картка — лише якщо вона є для цієї реклами."""
+    if variant == "card" and card:
+        return build_reply(card), "card"
+    return [{"text": GREETING}, {"text": TEXT_DG_Q}], ("question" if variant == "question" else "question_nocard")
+
 
 def sources() -> list:
     """PRICE_AGENT_SOURCES: «facebook,instagram» (Instagram підключено 03.12.2026 за рішенням власника)."""
@@ -374,15 +415,34 @@ class Agent:
         msgs = sorted([x for x in await sc.get_chat_messages(cid) if (x.get("messageScope") or "standard") == "standard"],
                       key=lambda x: x["createdAt"])
         ad = ad_message(msgs)
-        if not ad:
-            self.done.add(cid)  # не з реклами — не наша справа
-            return
         if any(is_mgr(x) for x in msgs):
-            await self.learn(sc, cid, msgs)   # менеджерка вже відповіла — вчимося з її картки
+            if ad:
+                await self.learn(sc, cid, msgs)   # менеджерка вже відповіла — вчимося з її картки
             self.done.add(cid)
+            return
+        if not ad:
+            # без реклами (кнопка в профілі Instagram) — лише «Хочу Догляд!»
+            cl = [x for x in msgs if not is_mgr(x)]
+            texts = [(x.get("text") or "").strip() for x in cl]
+            st = dg_state(texts)
+            if st == "dg" and dg_mode() != "off":
+                if now - _ts(cl[-1]["createdAt"]) >= timedelta(minutes=WAIT_DG_MIN):
+                    await self.handle_dg(sc, chat, now, None, cl[0]["createdAt"])
+                elif not catchup:
+                    return   # ще чекаємо — клієнтка може дописати
+            self.done.add(cid)   # не з реклами й не «Хочу Догляд!» — не наша справа
             return
         qs = client_questions(msgs, ad)
         price_q = next((q for q in qs if PRICE_Q.search(q)), None)
+        if not price_q and dg_mode() != "off":
+            title = ad["adInfo"]["adTitle"]
+            st = dg_state([q for q in qs if not is_ad_echo(q, title)])
+            if st == "dg":
+                last = max(x["createdAt"] for x in msgs if not is_mgr(x))
+                if catchup or now - _ts(last) >= timedelta(minutes=WAIT_DG_MIN):
+                    await self.handle_dg(sc, chat, now, ad, ad["createdAt"])
+                    self.done.add(cid)
+                return   # ще чекаємо: може дописати питання про ціну
         if not price_q:
             if qs and now - _ts(ad["createdAt"]) > timedelta(minutes=WAIT_QUESTION_MIN):
                 self.done.add(cid)  # написала щось інше («Хочу Догляд!» тощо) — менеджерці
@@ -429,6 +489,56 @@ class Agent:
                     await notify_text(f"⚠️ Агент «Ціна?»: не вдалося відповісти {chat.get('userName') or '—'} — {str(e)[:150]}\n{sitniks_link(cid)}")
         log_row(row)
         print(f"[price_agent] {m} grp={g} card={'yes' if card else 'NO'} sent={row['sent_ok']} {chat.get('userName')}: {price_q[:60]}", flush=True)
+
+    async def _send(self, sc, cid: str, steps: list) -> tuple:
+        """Надсилає кроки; → (img_err | None). Виняток — якщо текст не пішов."""
+        img_err = None
+        for s in steps:
+            if "img" in s:
+                try:
+                    await sc.send_message(cid, "", attachments=[s["img"]])
+                except Exception as e:  # noqa: BLE001 — фото не пройшло: текст усе одно шлемо
+                    img_err = str(e)[:200]
+            else:
+                await sc.send_message(cid, s["text"])
+            await asyncio.sleep(1.2)
+        return img_err
+
+    async def handle_dg(self, sc, chat: dict, now: datetime, ad: Optional[dict], ad_at: str):
+        """«Хочу Догляд!»: одна відповідь (питання або картка — тест 50/50), далі — менеджерка."""
+        cid = chat["id"]
+        m = dg_mode()
+        self.done.add(cid)
+        self.stats["dg"] = self.stats.get("dg", 0) + 1
+        title = ad["adInfo"]["adTitle"] if ad else None
+        card = self.cards.get(ad_key(title)) if title else None
+        assigned = dg_variant(cid)
+        steps, variant = dg_reply(assigned, card)
+        if not title:
+            variant = "question_noad"
+        row = {"chat_id": cid, "mode": m, "grp": "A", "trigger": "dg", "variant": variant, "ad_title": title,
+               "source": chat.get("initialSource"), "client_name": chat.get("userName"),
+               "assigned_manager": chat.get("assignedManagerName"), "client_text": "Хочу Догляд!",
+               "card_found": bool(card), "reply": steps, "ad_at": ad_at, "detected_at": now.isoformat(),
+               "sent_at": None, "sent_ok": None, "error": None}
+        if m == "live":
+            try:
+                fresh = await sc.get_chat_messages(cid)
+                if any(is_mgr(x) for x in fresh):
+                    row.update(sent_ok=False, error="manager replied first")
+                else:
+                    t_start = datetime.now(pytz.utc)
+                    img_err = await self._send(sc, cid, steps)
+                    st_ok = await set_status(sc, cid, WORKING_STATUS)
+                    row.update(sent_at=datetime.now(pytz.utc).isoformat(), sent_ok=True,
+                               error="; ".join(x for x in [("img: " + img_err) if img_err else "",
+                                                           "" if st_ok else "status not set"] if x) or None)
+                    await notify_sent(chat, title or "", "Хочу Догляд!", steps, ad_at, t_start, img_err)
+            except Exception as e:  # noqa: BLE001
+                row.update(sent_ok=False, error=str(e)[:300])
+                await notify_text(f"⚠️ Агент «Хочу Догляд!»: не вдалося відповісти {chat.get('userName') or '—'} — {str(e)[:150]}\n{sitniks_link(cid)}")
+        log_row(row)
+        print(f"[dg_agent] {m} variant={variant} sent={row['sent_ok']} {chat.get('userName')} ad={(title or '—')[:40]}", flush=True)
 
     async def tick(self, sc, m: str):
         now = datetime.now(pytz.utc)
@@ -489,14 +599,14 @@ class Agent:
                 if c["id"] in self.done:
                     continue
                 self.stats["checked"] += 1
-                before = self.stats["price"]
+                before = self.stats["price"] + self.stats.get("dg", 0)
                 try:
                     await self.handle(sc, c, now, m, catchup=True)
                 except Exception as e:  # noqa: BLE001
                     print(f"[price_agent] catch-up handle {c['id']} failed: {e}", flush=True)
                 finally:
                     self.claimed.discard(c["id"])
-                if self.stats["price"] > before and m == "live":
+                if self.stats["price"] + self.stats.get("dg", 0) > before and (m == "live" or dg_mode() == "live"):
                     sent += 1
                     from src.followup.pacing import human_pause
                     await human_pause()  # нічні відповіді — не пачкою, а з паузою 20–60 с
@@ -595,7 +705,7 @@ async def run_loop():
                     print(f"[price_agent] tick failed: {e}", flush=True)
                     await asyncio.sleep(20)
                 n_tick += 1
-                if m == "live" and n_tick % 6 == 0:
+                if (m == "live" or dg_mode() == "live") and n_tick % 6 == 0:
                     try:
                         await watch_replies(sc)
                     except Exception as e:  # noqa: BLE001
@@ -617,13 +727,17 @@ async def report_job():
     if m == "off":
         return
     day0 = datetime.now(KYIV).replace(hour=0, minute=0, second=0, microsecond=0)
-    rows = _db().table("price_agent_log").select("*").gte("detected_at", day0.astimezone(pytz.utc).isoformat()) \
+    all_rows = _db().table("price_agent_log").select("*").gte("detected_at", day0.astimezone(pytz.utc).isoformat()) \
         .order("detected_at").execute().data or []
-    if not rows:
+    rows = [r for r in all_rows if (r.get("trigger") or "price") == "price"]
+    dg_rows = [r for r in all_rows if r.get("trigger") == "dg"]
+    if not rows and not dg_rows:
         return
     sc = SitniksClient()
     lines = []
     try:
+        if dg_rows:
+            lines.append(await dg_report_lines(sc, dg_rows))
         A = [r for r in rows if r["grp"] == "A"]
         B = [r for r in rows if r["grp"] == "B"]
         nocard = [r for r in rows if not r["card_found"]]
@@ -660,6 +774,31 @@ async def report_job():
     text = "\n".join(lines)
     for i in range(0, len(text), 3900):
         await bot.send_message(chat, text[i:i + 3900])
+
+
+async def dg_report_lines(sc, rows: list) -> str:
+    """Розділ звіту «Хочу Догляд!»: що агент надіслав (би) і що зробила клієнтка/менеджерка."""
+    dm = dg_mode()
+    head = "🟢 Агент «Хочу Догляд!»" if dm == "live" else "👻 Агент «Хочу Догляд!» — тіньовий режим (нічого НЕ надіслано)"
+    from collections import Counter
+    cnt = Counter(r.get("variant") for r in rows)
+    out = [f"{head}\nЗвернень сьогодні: {len(rows)} · питання: {cnt.get('question', 0)} · картка: {cnt.get('card', 0)}"
+           f" · питання (немає картки): {cnt.get('question_nocard', 0)} · без реклами: {cnt.get('question_noad', 0)}"]
+    for r in rows[-12:]:
+        msgs = sorted(await sc.get_chat_messages(r["chat_id"]), key=lambda x: x["createdAt"])
+        mg = [x for x in msgs if is_human_mgr(x) and x["createdAt"] > r["detected_at"][:19]]
+        mline = "менеджерка ще не відповіла"
+        if mg:
+            d = (_ts(mg[0]["createdAt"]) - _ts(r["ad_at"])).total_seconds() / 60
+            real = next(((x.get("text") or "")[:60] for x in mg if len(x.get("text") or "") > 15), "[картка/фото]")
+            mline = f"менеджерка через {d:.0f} хв: «{real}…»"
+        what = {"card": "картка + «" + ((r["reply"] or [{}])[-1].get("text") or "")[:45] + "»",
+                "question": "питання «що турбує?»", "question_nocard": "питання (картки для реклами немає)",
+                "question_noad": "питання (без реклами)"}.get(r.get("variant"), r.get("variant"))
+        verb = "надіслав" if r.get("sent_ok") else ("помилка" if r.get("sent_ok") is False else "надіслав би")
+        out.append(f"\n• {r['client_name'] or '—'} · {(r.get('ad_title') or 'без реклами')[:35]}\n  агент {verb}: {what}\n  {mline}")
+        await asyncio.sleep(0.2)
+    return "\n".join(out) + "\n"
 
 
 async def refresh_cards_job(delay: float = 0):

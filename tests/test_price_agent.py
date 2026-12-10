@@ -71,3 +71,90 @@ def test_morning_catchup_window():
         start = datetime.fromisoformat(sc.calls[0]["firstMessageStartDate"]).astimezone(ky)
         assert start.strftime("%Y-%m-%d %H:%M") == expect_start, start
     assert ag.catchup_day.isoformat() == "2026-12-04"
+
+
+# ---------- «Хочу Догляд!» (10.12) ----------
+
+def _run_dg(msgs, minutes_after, card=None, mode="shadow", uid="u1"):
+    import asyncio
+    from datetime import datetime, timedelta
+    from unittest import mock
+    import pytz
+    for m in msgs:
+        m.setdefault("sentBy", "page" if m.get("managerName") else uid)
+    logged = []
+
+    class FakeSC:
+        async def get_chat_messages(self, cid): return msgs
+    with mock.patch.object(A, "load_cards", return_value={}):
+        ag = A.Agent()
+    if card:
+        ag.cards = {A.ad_key(AD["adInfo"]["adTitle"]): card}
+    last = max(m["createdAt"] for m in msgs)
+    now = datetime.fromisoformat(last.replace("Z", "+00:00")) + timedelta(minutes=minutes_after)
+    chat = {"id": "c1", "userId": uid, "userName": "Тест", "initialSource": "facebook"}
+    with mock.patch.object(A, "log_row", side_effect=logged.append), mock.patch.dict(os.environ, {"DG_AGENT_MODE": mode}):
+        asyncio.run(ag.handle(FakeSC(), chat, now, "live"))
+    return logged, ag
+
+
+CARD = {"ad_title": AD["adInfo"]["adTitle"], "kind": "combo",
+        "items": [{"text": "Крем " + "опис " * 40 + " 10 мл - 375 грн"}, {"img": "u"}]}
+
+
+def test_dg_states():
+    assert A.dg_state(["Хочу Догляд!", "Хочу Догляд!", "+"]) == "dg"
+    assert A.dg_state(["Хочу Догляд!", "Доброго дня"]) == "dg"
+    assert A.dg_state(["Хочу Догляд!", "Підберіть мені догляд, 41 рік"]) == "other"
+    assert A.dg_state(["+"]) == ""
+    fb_echo = "Омолоджувальне комбо Facebook" * 2
+    assert A.is_ad_echo(fb_echo, AD["adInfo"]["adTitle"]) and not A.is_ad_echo("Хочу Догляд!", AD["adInfo"]["adTitle"])
+
+
+def test_dg_waits_then_answers_with_variant():
+    ad = dict(AD, text="Омолоджувальне комбо FacebookОмолоджувальне комбо Facebook")
+    msgs = [ad, M("Хочу Догляд!", "2026-12-01T10:00:02.000Z")]
+    logged, _ = _run_dg([dict(x) for x in msgs], 0.5)
+    assert logged == []                       # ще чекаємо (може дописати ціну)
+    logged, _ = _run_dg([dict(x) for x in msgs], 4, card=CARD)
+    r = logged[0]
+    assert r["trigger"] == "dg" and r["mode"] == "shadow" and r["sent_ok"] is None
+    want = A.dg_variant("c1")
+    assert r["variant"] == want
+    if want == "card":
+        assert r["reply"][-1]["text"] == A.Q_COMBO and any("img" in s for s in r["reply"])
+    else:
+        assert r["reply"][-1]["text"] == A.TEXT_DG_Q
+
+
+def test_dg_variant_without_card_is_question():
+    steps, v = A.dg_reply("card", None)
+    assert v == "question_nocard" and steps[-1]["text"] == A.TEXT_DG_Q
+    steps, v = A.dg_reply("card", CARD)
+    assert v == "card"
+
+
+def test_dg_other_text_or_price_not_dg():
+    msgs = [dict(AD), M("Хочу Догляд!", "2026-12-01T10:00:02.000Z"), M("Підберіть догляд, мені 41", "2026-12-01T10:00:30.000Z")]
+    logged, ag = _run_dg(msgs, 5)
+    assert logged == [] and "c1" in ag.done       # своє повідомлення → менеджерці
+    msgs = [dict(AD), M("Хочу Догляд!", "2026-12-01T10:00:02.000Z"), M("Яка ціна?", "2026-12-01T10:00:20.000Z")]
+    logged, _ = _run_dg(msgs, 5, card=CARD)
+    assert logged and logged[0].get("trigger", "price") == "price"   # ціна → агент «Ціна?»
+
+
+def test_dg_without_ad_and_manager_first():
+    msgs = [M("Хочу Догляд!", "2026-12-01T10:00:02.000Z")]
+    logged, _ = _run_dg(msgs, 4)
+    assert logged[0]["variant"] == "question_noad"
+    msgs = [dict(AD), M("Хочу Догляд!", "2026-12-01T10:00:02.000Z"), M("Вітаю 🤍", "2026-12-01T10:01:00.000Z", mgr="Діана")]
+    logged, _ = _run_dg(msgs, 5)
+    assert logged == []
+    logged, _ = _run_dg([M("Хочу Догляд!", "2026-12-01T10:00:02.000Z")], 4, mode="off")
+    assert logged == []
+
+
+def test_dg_split_is_about_half():
+    from collections import Counter
+    c = Counter(A.dg_variant(f"chat{i}") for i in range(2000))
+    assert 900 < c["card"] < 1100
