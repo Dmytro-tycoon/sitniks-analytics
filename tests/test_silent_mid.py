@@ -40,7 +40,9 @@ def test_consult_text_generic():
     msgs.insert(2, _m(29, "Гідро міст 100 мл - 890 грн"))
     v = sm.classify(msgs, UID, False, NOW)
     assert v.ok and v.stop == "consult"
-    assert "щодо догляду?" in sm.render("consult", NOW)[0]
+    assert "чи залишились у вас ще питання?" in sm.render("consult", NOW)[0]
+    t, var = sm.render("consult", NOW, "крем з вітаміном К")
+    assert var == "consult_p" and "чи бажаєте спробувати крем з вітаміном К?" in t
 
 
 def test_skips():
@@ -100,7 +102,9 @@ def test_ready_to_order():
     for q in ("Рахуємо ?)", "Можна зробити 20+20+10 | Порахувати вам?"):
         v = sm.classify(_chat(["Ціна під описом 10 мл - 375 грн", q], client_last="Под глаза 10 лицо 20"), UID, False, NOW)
         assert v.ok and v.stop == "order", q
-        assert "чи оформлюємо для вас замовлення" in sm.render(v.stop, NOW)[0]
+        t = sm.render(v.stop, NOW, calc=v.calc)[0]
+        assert "порахувати для вас вартість" in t, q   # «Рахуємо?» і «Порахувати вам?»
+    assert "чи оформлюємо для вас замовлення" in sm.render("order", NOW)[0]
     # «Бажаєте порахую набір?» — ще пропозиція, не готове замовлення
     v = sm.classify(_chat(["Гель 50 мл - 339 грн", "Бажаєте порахую набір із міні засобів ?"]), UID, False, NOW)
     assert v.stop == "try"
@@ -181,3 +185,75 @@ def test_try_with_card_uses_product():
     assert sm.render("try", NOW, "крему Rosac Cream", None)[1] == "single"
     assert sm.render("try", NOW, None, None)[1] == "try"
     assert sm.smallest_any("Rosac Cream 30 мл 💰 1890 грн") == ("30 мл", "1890")
+
+
+GEL = ("Нормалізуючий гель для вмивання Bio Intensive Foaming K Cleanser  Делікатний засіб для вмивання з вітаміном К. "
+       "🧴Розпив: 50 мл - 339 грн Оригінал пакування: 120 мл - 1025 грн")
+TONER = ("Відновлюючий та захисний тонер з Віт К Bio Intensive Barrier K Mist  Тонер з вітаміном К USOLAB "
+         "🧴Розпив: 50 мл - 415 грн Оригінал пакування 150 мл - 1375 грн")
+CREAM = ("Крем з вітаміном К USOLAB Bio Intensive К Cream  Догляд за шкірою з судинними патологіями "
+         "Пакування виробника:  15 мл - 725 грн 50 мл.- 1765 грн.")
+SERUM = ("🧴BIO CALMING K AMPOULE ЗАСПОКІЙЛИВА СИРОВАТКА З ВІТАМІНОМ К  ✅Ефективна заспокійлива сироватка "
+         "Розпив🧴 15 мл - 882 грн 30 мл - 1765 грн")
+
+
+def test_set_of_minis():
+    msgs = [_m(30, "Вітаю 🤍 Вартість набору- 4745 грн Кожен із засобів можна спробувати в міні обʼємі, надіслати вам?"),
+            _m(29, "Так", True)] + [_m(28.9, t) for t in (GEL, TONER, CREAM, SERUM, "Бажаєте порахую набір із міні засобів ?")]
+    v = sm.classify(msgs, UID, False, NOW)
+    assert v.ok and v.stop == "try"
+    kit = sm.set_offer(v.cards, v.set_ctx)
+    assert kit == ("гель 50 мл, тонер 50 мл, крем 15 мл і сироватка 15 мл", "2361", "4745")
+    t, var = sm.render(v.stop, NOW, kit=kit)
+    assert var == "set" and "разом 2 361 грн замість 4 745" in t
+    # дві картки — не набір
+    assert sm.set_offer([GEL, TONER], []) is None
+
+
+def test_offer_from_separate_message():
+    card = "✨Відмінності від класичної версії • Три форми вітаміну К замість двох. Кому підійде? Обʼєм та вартість : 50 мл - 1895 грн."
+    v = sm.classify(_chat([card, "Є також у форматі 15 мл - 725 грн", "Бажаєте спробувати менший об'єм чи відразу повний? 😊"],
+                          client_last="Будь ласка надішліть"), UID, False, NOW)
+    assert v.stop == "volume"
+    assert sm.block_offer(v.cards, v.manager_texts) == ("15 мл", "725")
+    # лише 50 мл — без ціни (власник 10.12)
+    assert sm.block_offer([card], [card]) is None
+
+
+def test_paid_then_delivery_question():
+    card = "Нічний крем Smart4Derma 🧴Розпив:  10 мл 219 грн 20 мл 380 грн 30 мл 510 грн 50 мл 640 грн  Оригінал пакування 50 мл - 740 грн"
+    msgs = [_m(30, "Маєте такий крем?", True), _m(29.9, "Так, є🙂"), _m(29.9, card), _m(29.8, "Бажаєте?🙂"),
+            _m(29.7, "Так 30мл", True), _m(29.6, "Зручно оплатити відразу всю суму на карту чи накладним платежем з передоплатою 200 грн?"),
+            _m(29.3, "По передоплаті І візьму 50мл", True), _m(29.2, "На укр пошту відправляєте?", True),
+            _m(29.1, "Косметичні засоби відправляємо лише новою поштою."), _m(29.1, "Підходить Вам?")]
+    v = sm.classify(msgs, UID, False, NOW)
+    assert v.ok and v.stop == "question" and v.chosen == ("50 мл", "640")
+    assert v.question_ctx[0] == "На укр пошту відправляєте?"
+    t, var = sm.render(v.stop, NOW, "нічний крем Smart4Derma", None, v.chosen, q="чи підходить вам відправка Новою поштою?")
+    assert var == "question_item" and "нічний крем Smart4Derma 50 мл — 640 грн" in t
+
+
+def test_question_with_rephrase():
+    t, var = sm.render("question", NOW, q="протягом дня шкіра більше жирніє чи сушиться?")
+    assert var == "question_q" and "будь ласка, протягом дня шкіра" in t
+
+
+def test_card_question_mark_is_not_manager_question():
+    card = ("Medicube Collagen Night Wrapping Mask 💕 Чому варто спробувати? • Інтенсивне зволоження " * 3) + "Ціна та обʼєм : 75 мл - 1750 грн."
+    msgs = [_m(30, "10 мл - 375 грн"), _m(29.9, "Зручно оплатити відразу всю суму на карту чи накладним платежем з передоплатою 200 грн?"),
+            _m(29.8, "завтра зроблю оплату всю", True), _m(29.7, "Гаразд 👌"),
+            _m(29, "А є маски нічні, колагенові?", True), _m(28.9, "Є колагенова маска - плівка"), _m(28.9, card), _m(28.8, "Або така)")]
+    v = sm.classify(msgs, UID, False, NOW)
+    assert v.stop == "pay_promised"
+
+
+def test_set_price_only_from_current_offer():
+    old = [_m(100, "Вартість набору 4745 грн."), _m(99, "Треба ще подумати", True)]
+    s4d = ["Міцелярний очищуючий крем-гель для чутливої та куперозної шкіри, делікатно очищує. 🧴Розпив:  🏷️50 мл 280 грн  🏷️100 мл 490 грн",
+           "Зміцнювальний 2х-фазний тонер для чутливої та куперозної шкіри Smart4Derma. 🧴Розпив:  🏷️50 мл 280 грн 🏷️100 мл 490 грн",
+           "Нічний крем для чутливої та куперозної шкіри Smart4Derma насичений. 🧴Розпив:  10 мл 210 грн 20 мл 380 грн",
+           "Бажаєте спробувати менший обʼєм чи відразу повний ?)"]
+    msgs = old + [_m(30, "Ціна такого набору?", True)] + [_m(29.9, t) for t in s4d]
+    v = sm.classify(msgs, UID, False, NOW)
+    kit = sm.set_offer(v.cards, v.set_ctx)
+    assert kit == ("крем-гель 50 мл, тонер 50 мл і крем 10 мл", "770", None), (v.stop, v.reason, kit)

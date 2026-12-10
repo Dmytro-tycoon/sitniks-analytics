@@ -46,6 +46,20 @@ PRICE_SENT = re.compile(r"\d[\d\s.,]*\s*(грн|₴)", re.I)
 # власник 09.12: менеджерка поставила питання, клієнтка не відповіла — м'яко нагадати про нього
 TEXT_QUESTION = ("{hello}! 🤍\nПідкажіть, будь ласка, коли вам буде зручно, відповідь на моє попереднє питання 😊 "
                  "Так я зможу підібрати для вас найкращий варіант 🌷")
+# власник 10.12 (розбір 06–07.12): повторюємо саме питання менеджерки, а не «попереднє питання»
+TEXT_QUESTION_Q = "{hello}! 🤍\nПідкажіть, будь ласка, {q} 😊 Так я зможу підібрати для вас найкращий варіант 🌷"
+TEXT_QUESTION_ITEM = "{hello}! 🤍\nПідкажіть, будь ласка, {q} 😊 Ваше замовлення: {item} — {price} грн 🌷"
+# власник 10.12: менеджерка запропонувала порахувати («Порахувати вам?»)
+TEXT_CALC = ("{hello}! ✨\nПідкажіть, будь ласка, порахувати для вас вартість? 😊 "
+             "Із задоволенням підготую все до відправки 🌷")
+CALC_Q = re.compile(r"порахувати|порахую|рахуємо", re.I)
+# власник 10.12: менеджерка надіслала набір (3+ картки) — весь набір у міні-форматі із сумою
+TEXT_SET = ("{hello}! ✨\nДля першого знайомства можна взяти весь набір у міні-форматі: {items} — разом {total} грн{vs} 💛 "
+            "Порахувати для вас? 😊")
+KIND = re.compile(r"крем[-‑]гель|гель|тонер|міст|крем|сироватк\w*|ампул\w*|флюїд|маск\w*|пілінг|олі\w*|есенці\w*|бальзам|пінк\w*|емульсі\w*", re.I)
+_KIND_NOM = {"сироватк": "сироватка", "ампул": "ампула", "маск": "маска", "олі": "олія", "есенці": "есенція",
+             "пінк": "пінка", "емульсі": "емульсія"}
+SET_PRICE = re.compile(r"набор\w*\W{0,4}(\d[\d\s]*\d)\s*грн", re.I)
 # власник 09.12: клієнтка вже обрала, менеджерка спитала «Рахуємо? / Порахувати вам?»
 TEXT_ORDER = ("{hello}! ✨\nПідкажіть, будь ласка, чи оформлюємо для вас замовлення? 😊 "
               "Із задоволенням порахую суму й підготую все до відправки 🌷")
@@ -59,8 +73,11 @@ TEXT_PAY_PLAIN = "{hello}! 🌸\nНагадую про ваше замовлен
 # власник 10.12: менеджерка надіслала дві картки — найменший об'єм кожного засобу
 TEXT_TWO = ("{hello}! ✨\nДля першого знайомства раджу почати з менших об'ємів: {a} {va} за {pa} грн "
             "і {b} {vb} за {pb} грн 🌷 Оформити для вас обидва чи почнемо з одного? 😊")
-TEXT_CONSULT = ("{hello}! 🌿\nПідкажіть, будь ласка, чи залишились у вас ще питання щодо {product}? 😊 "
-                "Буду рада допомогти 💛")
+TEXT_CONSULT = ("{hello}! 🌿\nПідкажіть, будь ласка, чи залишились у вас ще питання? 😊 "
+                "Із задоволенням відповім і допоможу обрати 💛")
+# власник 10.12: на питання вже відповіли — ближче до покупки
+TEXT_CONSULT_P = ("{hello}! 🌿\nПідкажіть, будь ласка, чи бажаєте спробувати {product}? 😊 "
+                  "Якщо залишились питання — із задоволенням відповім 🌷")
 
 QUICK = re.compile(r"^(хочу догляд|яка вартість|скільки коштує|ціна|хочу дізнатись більше|детальніше|"
                    r"хочу знижку|розкажіть більше)\W*$", re.I)
@@ -150,6 +167,54 @@ def smallest_any(text: str) -> Optional[tuple]:
     return (best[1], best[2]) if best else None
 
 
+def _is_q(t: str) -> bool:
+    """Питання менеджерки — коротке повідомлення з «?» (не картка засобу з «Кому підійде?»)."""
+    return "?" in (t or "") and len(t) < 250 and not VOL_PRICE.search(t)
+
+
+def kind_of(card: str) -> Optional[str]:
+    """Тип засобу з картки (перше слово-тип у перших 160 символах): «гель», «тонер», «крем», «сироватка»…"""
+    m = KIND.search((card or "")[:160])
+    if not m:
+        return None
+    k = m.group(0).lower()
+    for stem, nom in _KIND_NOM.items():
+        if k.startswith(stem):
+            return nom
+    return "тонер" if k == "міст" else k
+
+
+def set_offer(cards: list, manager_texts: list) -> Optional[tuple]:
+    """3+ картки → ('гель 50 мл, тонер 50 мл і крем 15 мл', '2361', '4745' | None)."""
+    big = [c for c in cards if len(c) >= 80]
+    if len(big) < 3:
+        return None
+    items, total = [], 0
+    for c in big:
+        k, sm_ = kind_of(c), smallest_any(c)
+        if not k or not sm_:
+            return None
+        items.append(f"{k} {sm_[0]}")
+        total += int(sm_[1])
+    full = None
+    for t in reversed(manager_texts):
+        m = SET_PRICE.search(t or "")
+        if m:
+            full = re.sub(r"\s", "", m.group(1))
+            break
+    names = ", ".join(items[:-1]) + " і " + items[-1]
+    return names, str(total), (full if full and int(full) > total else None)
+
+
+def block_offer(cards: list, manager_texts: list) -> Optional[tuple]:
+    """Найменший об'єм: картка + окремі короткі повідомлення з цінами («Є також 15 мл - 725 грн»)."""
+    if cards and len([c for c in cards if len(c) >= 80]) <= 1:
+        o = smallest_offer(cards)
+        if o:
+            return o
+    return smallest_offer([last_priced(manager_texts)])
+
+
 def last_priced(texts: list) -> str:
     return next((t for t in reversed(texts) if VOL_PRICE.search(t or "")), "")
 
@@ -183,7 +248,8 @@ def hello(now: datetime) -> str:
 
 
 def render(stop: str, now: datetime, product: Optional[str] = None, offer: Optional[tuple] = None,
-           chosen: Optional[tuple] = None, two: Optional[list] = None) -> tuple:
+           chosen: Optional[tuple] = None, two: Optional[list] = None, q: Optional[str] = None,
+           calc: bool = False, kit: Optional[tuple] = None) -> tuple:
     """→ (текст, фактичний варіант). Без назви засобу — загальні тексти.
     two = [(назва, об'єм, ціна), (назва, об'єм, ціна)] — дві картки в чаті."""
     h = hello(now)
@@ -195,12 +261,22 @@ def render(stop: str, now: datetime, product: Optional[str] = None, offer: Optio
         if product and chosen:
             return TEXT_AGREED.format(hello=h, item=f"{product} {chosen[0]}", price=chosen[1]), "agreed"
         return TEXT_ORDER.format(hello=h), "order"
+    if stop in ("volume", "try") and kit:
+        n = lambda x: f"{int(x):,}".replace(",", " ")   # 2 361
+        vs = f" замість {n(kit[2])}" if kit[2] else ""
+        return TEXT_SET.format(hello=h, items=kit[0], total=n(kit[1]), vs=vs), "set"
     if stop in ("volume", "try") and two and len(two) >= 2:
         (a, va, pa), (b, vb, pb) = two[:2]
         return TEXT_TWO.format(hello=h, a=a, va=va, pa=pa, b=b, vb=vb, pb=pb), "two"
     if stop == "order":
+        if calc:
+            return TEXT_CALC.format(hello=h), "calc"
         return TEXT_ORDER.format(hello=h), "order"
     if stop == "question":
+        if q and product and chosen:
+            return TEXT_QUESTION_ITEM.format(hello=h, q=q, item=f"{product} {chosen[0]}", price=chosen[1]), "question_item"
+        if q:
+            return TEXT_QUESTION_Q.format(hello=h, q=q), "question_q"
         return TEXT_QUESTION.format(hello=h), "question"
     if stop == "need_info":
         return TEXT_NEED_INFO.format(hello=h), "need_info"
@@ -209,7 +285,9 @@ def render(stop: str, now: datetime, product: Optional[str] = None, offer: Optio
     if stop in ("volume", "try") and product:
         return TEXT_SINGLE.format(hello=h, product=product), "single"   # власник 08.12: один об'єм — варіант А
     if stop == "consult":
-        return TEXT_CONSULT.format(hello=h, product=product or "догляду"), "consult"
+        if product:
+            return TEXT_CONSULT_P.format(hello=h, product=product), "consult_p"
+        return TEXT_CONSULT.format(hello=h), "consult"
     return TEXT_TRY.format(hello=h), "try"
 
 
@@ -226,6 +304,9 @@ class Verdict:
     product_texts: list = field(default_factory=list)   # для назви засобу (agreed / pay_promised — до допродажу)
     chosen: Optional[tuple] = None                      # (об'єм, ціна) для agreed / pay_promised
     cards: list = field(default_factory=list)           # картки з цінами в останньому блоці менеджерки
+    set_ctx: list = field(default_factory=list)         # де шукати ціну набору: питання перед відповіддю клієнтки + блок
+    question_ctx: list = field(default_factory=list)    # для «question»: останні повідомлення менеджерки
+    calc: bool = False                                  # «Порахувати вам?»
 
 
 def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
@@ -279,13 +360,17 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
     reply = [t for t in texts if t and not UPSELL.search(t)]   # допродаж — не точка зупинки
     prev = next((m for m in reversed(outs) if _ts(m["createdAt"]) < lc_at and (m.get("text") or "").strip()), None)
     prev_t = (prev.get("text") or "").strip() if prev else ""
-    product_texts, chosen = [], None
+    product_texts, chosen, question_ctx, calc = [], None, [], False
     if promise:
         stop = "pay_promised"
         product_texts = [(m.get("text") or "") for m in outs if _ts(m["createdAt"]) < _ts(pq["createdAt"])]
-        vol_src = [(m.get("text") or "") for m in reversed(cl) if _ts(m["createdAt"]) < _ts(pq["createdAt"])]
+        vol_src = [(m.get("text") or "") for m in reversed(cl)]   # останній названий об'єм («І візьму 50мл»)
         vol_src += [t for t in reversed(product_texts) if len(t) < 80]
         chosen = chosen_offer(vol_src, product_texts)
+        later_q = next((t for t in reversed(reply) if _is_q(t)), None)
+        if later_q and not PAY_Q.search(later_q) and _ts(block[0]["createdAt"]) > _ts(promise["createdAt"]):
+            stop = "question"   # після обіцянки менеджерка спитала інше (напр. «лише Нова пошта, підходить?»)
+            question_ctx = [lc_text] + reply
     elif (AGREE.search(lc_text) and "?" not in lc_text and "?" in prev_t and not PRICE_FU.search(prev_t)
           and stop_of(prev_t) in ("try", "volume", "order") and not any("?" in t for t in reply)):
         stop = "agreed"   # сказала «так» / обрала об'єм, далі тиша (або лише допродаж)
@@ -294,15 +379,18 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
     else:
         if not reply:
             reply = [t for t in texts if t]
-        lastq = next((t for t in reversed(reply) if "?" in t), reply[-1] if reply else "")
+        lastq = next((t for t in reversed(reply) if _is_q(t)), reply[-1] if reply else "")
         stop = stop_of(lastq) if lastq else "consult"
-        if stop == "consult" and "?" in lastq:
+        if stop == "consult" and _is_q(lastq):
             stop = "question"   # менеджерка щось спитала, а клієнтка не відповіла — нагадуємо про питання
+            question_ctx = [lc_text] + reply
+        calc = stop == "order" and bool(CALC_Q.search(lastq))
         if stop not in SKIP_STOPS and stop != "question" and not any(PRICE_SENT.search(t) for t in out_texts):
             stop = "need_info"   # ще нічого не порадили — питаємо, що турбує (власник 09.12)
     v = Verdict(False, "", stop=stop, client_last=lc_at, block_at=b_at, last_client_text=lc_text,
                 manager_texts=out_texts, product_texts=product_texts, chosen=chosen,
-                cards=[t for t in texts if VOL_PRICE.search(t)])
+                cards=[t for t in texts if VOL_PRICE.search(t)], question_ctx=question_ctx, calc=calc,
+                set_ctx=([prev_t] if prev and lc_at - _ts(prev["createdAt"]) <= timedelta(hours=12) else []) + texts)
     if stop in SKIP_STOPS:
         v.reason, v.final = SKIP_STOPS[stop], True
         return v
@@ -333,25 +421,56 @@ def _product_prompt(case: str) -> str:
             'або {"product": null}, якщо засобів кілька (набір/догляд з кількох) чи назва незрозуміла. Не вигадуй.')
 
 
-async def extract_product(manager_texts: list, case: str = "gen") -> Optional[str]:
+async def _ask_json(system: str, text: str) -> Optional[dict]:
     from src.config import settings
-    if not settings.ANTHROPIC_API_KEY:
+    if not settings.ANTHROPIC_API_KEY or not text:
         return None
+    from anthropic import AsyncAnthropic
+    client = AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
+    resp = await client.messages.create(
+        model="claude-opus-5-5", max_tokens=1024, output_config={"effort": "low"},
+        system=system, messages=[{"role": "user", "content": text}],
+    )
+    if resp.stop_reason == "refusal":
+        return None
+    raw = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
+    m = re.search(r"\{.*\}", raw, re.S)
+    return json.loads(m.group(0)) if m else None
+
+
+_Q_PROMPT = ("Менеджерка магазину косметики в Instagram поставила клієнтці питання, клієнтка не відповіла. "
+             "Нижче остання репліка клієнтки (КЛІЄНТКА) і повідомлення менеджерки після неї (МЕНЕДЖЕРКА). "
+             "Перепиши ОСТАННЄ питання менеджерки так, щоб воно продовжувало фразу «Підкажіть, будь ласка, …»: "
+             "з малої літери, без привітання і без слова «підкажіть», від імені менеджерки (жіночий рід), "
+             "зрозуміле без контексту (додай, про що мова, якщо питання коротке на кшталт «Підходить Вам?»), "
+             "до 110 символів, закінчується знаком «?». Зміст не змінюй і нічого не додавай. "
+             'Поверни тільки JSON {"question": "..."} або {"question": null}, якщо питання немає.')
+
+
+async def rephrase_question(ctx: list) -> Optional[str]:
+    """«Зможете уточнити, які саме засоби викликають таку реакцію?» → «які саме засоби викликають у вас таку реакцію?»"""
+    if not ctx:
+        return None
+    text = f"КЛІЄНТКА: {ctx[0]}\n" + "\n".join(f"МЕНЕДЖЕРКА: {t}" for t in ctx[1:] if t.strip())
+    try:
+        q = ((await _ask_json(_Q_PROMPT, text[-3000:])) or {}).get("question")
+    except Exception as e:  # noqa: BLE001
+        print(f"[silent_mid] question rephrase failed: {e}")
+        return None
+    if not q or "\n" in q:
+        return None
+    q = re.sub(r"^\s*підкажіть,?\s*(будь ласка,?)?\s*", "", q.strip(), flags=re.I).strip()
+    if not (5 <= len(q) <= 120) or not q.endswith("?"):
+        return None
+    return q[0].lower() + q[1:]
+
+
+async def extract_product(manager_texts: list, case: str = "gen") -> Optional[str]:
     text = "\n---\n".join(t for t in manager_texts if t.strip())[-6000:]
     if not text:
         return None
     try:
-        from anthropic import AsyncAnthropic
-        client = AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-        resp = await client.messages.create(
-            model="claude-opus-5-5", max_tokens=1024, output_config={"effort": "low"},
-            system=_product_prompt(case), messages=[{"role": "user", "content": text}],
-        )
-        if resp.stop_reason == "refusal":
-            return None
-        raw = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
-        m = re.search(r"\{.*\}", raw, re.S)
-        name = (json.loads(m.group(0)).get("product") if m else None) or None
+        name = ((await _ask_json(_product_prompt(case), text)) or {}).get("product") or None
         if name and 2 <= len(name) <= 60 and "\n" not in name:
             name = re.sub(r"\s*\(.*?\)", "", name).strip().strip("\"' ")
             if name.count("«") > name.count("»"):
@@ -379,6 +498,33 @@ def logged(table: str, chat_ids: list) -> set:
 
 def log_row(row: dict):
     _db().table("silent_mid_log").upsert(row, on_conflict="chat_id").execute()
+
+
+async def compose(v: Verdict, now: datetime) -> tuple:
+    """Текст дотиску для кандидата → (назва засобу, текст, варіант)."""
+    product = offer = two = q = kit = None
+    if v.stop in ("volume", "try"):
+        kit = set_offer(v.cards, v.set_ctx)
+    if v.stop in ("volume", "try") and not kit and len([c for c in v.cards if len(c) >= 80]) >= 2:
+        two = []
+        for card in [c for c in v.cards if len(c) >= 80][:2]:
+            name, small = await extract_product([card], "acc"), smallest_any(card)
+            if name and small:
+                two.append((name, small[0], small[1]))
+        two = two if len(two) == 2 else None
+    if v.stop in ("volume", "try") and not two and not kit:
+        product = await extract_product(v.manager_texts)
+        offer = block_offer(v.cards, v.manager_texts)
+    elif v.stop == "consult":
+        product = await extract_product(v.manager_texts, "acc")
+    elif v.stop in ("agreed", "pay_promised") and v.chosen:
+        product = await extract_product(v.product_texts, "acc" if v.stop == "agreed" else "nom")
+    elif v.stop == "question":
+        q = await rephrase_question(v.question_ctx)
+        if v.chosen:
+            product = await extract_product(v.product_texts, "nom")
+    text, variant = render(v.stop, now, product, offer, v.chosen, two, q, v.calc, kit)
+    return product, text, variant
 
 
 # ---------- прохід ----------
@@ -437,20 +583,7 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
             row = {**base, "grp": g, "decision": "send" if g == "A" else "control",
                    "product": None, "message": None, "variant": None, "sent_at": None, "sent_ok": None, "error": None}
             if g == "A":
-                product = offer = two = None
-                if v.stop in ("volume", "try") and len(v.cards) >= 2:
-                    two = []
-                    for card in v.cards[:2]:
-                        name, small = await extract_product([card], "acc"), smallest_any(card)
-                        if name and small:
-                            two.append((name, small[0], small[1]))
-                    two = two if len(two) == 2 else None
-                if v.stop in ("volume", "consult", "try") and not two:
-                    product = await extract_product(v.manager_texts)
-                    offer = smallest_offer([last_priced(v.manager_texts)]) if v.stop in ("volume", "try") else None
-                elif v.stop in ("agreed", "pay_promised") and v.chosen:
-                    product = await extract_product(v.product_texts, "acc" if v.stop == "agreed" else "nom")
-                text, variant = render(v.stop, now, product, offer, v.chosen, two)
+                product, text, variant = await compose(v, now)
                 row.update(product=product, message=text, variant=variant)
                 if m == "live" and not dry and sent < MAX_SENDS_PER_RUN:
                     try:
