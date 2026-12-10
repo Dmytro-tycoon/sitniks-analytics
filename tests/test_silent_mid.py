@@ -118,3 +118,66 @@ def test_refusal_in_recent_messages_and_word_boundary():
 def test_prices_without_dash():
     t = "🧴Розпив:  10 мл  230 грн 20 мл  420 грн 30 мл 560 грн  Оригінал пакування 50 мл - 800 грн"
     assert sm.smallest_offer([t]) == ("10 мл", "230")
+
+
+# ---- розбір 4 чатів власником 10.12 ----
+
+def test_agreed_then_upsell_is_agreed():
+    msgs = [_m(30, "Ціна?", True), _m(29.9, "Крем К 50 мл - 1895 грн"), _m(29.5, "Так, бажаю.", True),
+            _m(29.4, "Крем з вітаміном К Пакування виробника: 15 мл - 725 грн"), _m(29.3, "Є 15 мл) бажаєте?)"),
+            _m(29.2, "Так, лише один флакон.", True),
+            _m(29.1, "Якщо бажаєте можемо підібрати гель, тонер, денний крем, щоб у вас був повний догляд для кращого результату 😊")]
+    v = sm.classify(msgs, UID, False, NOW)
+    assert v.ok and v.stop == "agreed" and v.chosen == ("15 мл", "725")
+    text, var = sm.render("agreed", NOW, "крем з вітаміном К USOLAB", chosen=v.chosen)
+    assert var == "agreed" and "оформлюємо для вас крем з вітаміном К USOLAB 15 мл за 725 грн?" in text
+    assert "ПІБ, телефон і відділення НП" in text
+    assert sm.render("agreed", NOW, None, None, None)[1] == "order"
+
+
+def test_payment_promised():
+    msgs = [_m(30, "Хочу Догляд!", True), _m(29.9, "Розпив: 10 мл - 375 грн 20 мл - 685 грн"),
+            _m(29.8, "Який обʼєм порахувати ?)"), _m(29.7, "10 мл", True), _m(29.6, "10 мл - 375 грн"),
+            _m(29.5, "Зручно оплатити відразу всю суму на карту чи накладним платежем з передоплатою 200 грн?"),
+            _m(29.4, "завтра зроблю оплату всю", True), _m(29.3, "Гаразд 👌"),
+            _m(23, "А є маски нічні, колагенові?", True), _m(22.9, "Маска 75 мл - 1750 грн"), _m(22.8, "Або така)")]
+    v = sm.classify(msgs, UID, False, NOW)
+    assert v.ok and v.stop == "pay_promised" and v.chosen == ("10 мл", "375")
+    assert not any("Маска" in t for t in v.product_texts)
+    text, var = sm.render("pay_promised", NOW, "крем Bio Renaturation", chosen=v.chosen)
+    assert var == "pay" and "Нагадую про ваше замовлення: крем Bio Renaturation 10 мл — 375 грн" in text
+    assert "будь ласка" not in text and "Надіслати вам реквізити для оплати?" in text
+    assert sm.render("pay_promised", NOW)[1] == "pay_plain"
+    # реквізити вже надіслані — веде менеджерка
+    v2 = sm.classify(msgs[:6] + [_m(29.45, "Реквізити: UA123456789012345")] + msgs[6:], UID, False, NOW)
+    assert not v2.ok and "реквізити" in v2.reason
+
+
+def test_unanswered_payment_question_still_skipped():
+    v = sm.classify(_chat(["10 мл - 375 грн", "Зручно оплатити на карту чи накладним платежем?"]), UID, False, NOW)
+    assert not v.ok and v.stop == "payment"
+
+
+def test_two_cards():
+    msgs = _chat(["Давайте я надішлю вам обʼєми та ціни , і ви оберете )",
+                  "КРЕМ Розпив: 10 мл - 375 грн 20 мл - 685 грн Пакування виробника: 15 мл - 765 грн",
+                  "Крем для очей Пакування виробника 30 мл - 2165 грн Розпив: 5 мл - 495 грн 10 мл - 995 грн"],
+                 client_last="Навіть не знаю як краще")
+    v = sm.classify(msgs, UID, False, NOW)
+    assert v.ok and v.stop == "volume" and len(v.cards) == 2
+    assert [sm.smallest_any(c) for c in v.cards] == [("10 мл", "375"), ("5 мл", "495")]
+    text, var = sm.render("volume", NOW, two=[("крем", "10 мл", "375"), ("крем для очей", "5 мл", "495")])
+    assert var == "two" and "крем 10 мл за 375 грн і крем для очей 5 мл за 495 грн" in text
+
+
+def test_price_only_client_skipped():
+    msgs = [_m(50, "Цена 15 мг?", True), _m(49.9, "Крем 15 мл - 725 грн"), _m(49.8, "Хочете, підкажу, чи підійде?"),
+            _m(23, "Цена", True), _m(22.9, "Rosac Cream 30 мл 💰 1890 грн"), _m(22.8, "Бажаєте спробувати?)")]
+    v = sm.classify(msgs, UID, False, NOW)
+    assert not v.ok and v.reason == "лише питала ціну — не розмова"
+
+
+def test_try_with_card_uses_product():
+    assert sm.render("try", NOW, "крему Rosac Cream", None)[1] == "single"
+    assert sm.render("try", NOW, None, None)[1] == "try"
+    assert sm.smallest_any("Rosac Cream 30 мл 💰 1890 грн") == ("30 мл", "1890")

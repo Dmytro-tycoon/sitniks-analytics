@@ -49,11 +49,22 @@ TEXT_QUESTION = ("{hello}! 🤍\nПідкажіть, будь ласка, кол
 # власник 09.12: клієнтка вже обрала, менеджерка спитала «Рахуємо? / Порахувати вам?»
 TEXT_ORDER = ("{hello}! ✨\nПідкажіть, будь ласка, чи оформлюємо для вас замовлення? 😊 "
               "Із задоволенням порахую суму й підготую все до відправки 🌷")
+# власник 10.12 (розбір 4 чатів): клієнтка вже сказала «так» / обрала об'єм, але не оформила
+TEXT_AGREED = ("{hello}! ✨\nПідкажіть, будь ласка, оформлюємо для вас {item} за {price} грн? 😊 "
+               "Для відправки знадобляться ПІБ, телефон і відділення НП 🌷")
+# власник 10.12: пообіцяла оплатити й не оплатила — нагадує бот (варіант А), без «будь ласка»
+TEXT_PAY = ("{hello}! 🌸\nНагадую про ваше замовлення: {item} — {price} грн 😊 "
+            "Надіслати вам реквізити для оплати? 🤍")
+TEXT_PAY_PLAIN = "{hello}! 🌸\nНагадую про ваше замовлення 😊 Надіслати вам реквізити для оплати? 🤍"
+# власник 10.12: менеджерка надіслала дві картки — найменший об'єм кожного засобу
+TEXT_TWO = ("{hello}! ✨\nДля першого знайомства раджу почати з менших об'ємів: {a} {va} за {pa} грн "
+            "і {b} {vb} за {pb} грн 🌷 Оформити для вас обидва чи почнемо з одного? 😊")
 TEXT_CONSULT = ("{hello}! 🌿\nПідкажіть, будь ласка, чи залишились у вас ще питання щодо {product}? 😊 "
                 "Буду рада допомогти 💛")
 
 QUICK = re.compile(r"^(хочу догляд|яка вартість|скільки коштує|ціна|хочу дізнатись більше|детальніше|"
                    r"хочу знижку|розкажіть більше)\W*$", re.I)
+PRICE_ONLY = re.compile(r"^(а\s+)?(яка\s+)?(ціна|цена|вартість|стоимость|скільки\s+коштує|сколько\s+стоит|прайс)\b[^?]{0,25}\??\s*$", re.I)
 NO = re.compile(r"подума|\bне\s+треба|\bне\s+потрібн|\bні,? дякую|^\s*(ні|нет)\b|^\s*дякую\W*$|дякую за (інформацію|відповідь|консультац)"
                 r"|дорого|\bне\s+цікав|пізніше|через (тиждень|місяць|кілька)|наступного (разу|місяця)|\bпоки (що )?(ні|не)\b"
                 r"|\bне\s+визначил|відмов|\bне\s+буду\b|зарплат|порадитись|напишу (вам|пізніше|сама)|\bне\s+зараз|\bне\s+на\s+часі"
@@ -61,6 +72,15 @@ NO = re.compile(r"подума|\bне\s+треба|\bне\s+потрібн|\bн�
 NO_LOOKBACK_H = 6   # відмову шукаємо в усіх повідомленнях клієнтки за 6 год до її останнього (власник 09.12)
 DONE = re.compile(r"оформили замовлення|замовлення оформлен|очікуйте на повідомлення про відправку|оплату отримал", re.I)
 PRICE_FU = re.compile(r"Хочете, підкажу, чи підійде")
+PAY_Q = re.compile(r"оплат|передоплат|накладн", re.I)                 # питання менеджерки про оплату
+PROMISE = re.compile(r"оплач|оплат|переведу|перекажу|скину", re.I)     # «завтра оплачу» / «зроблю оплату»
+REQS = re.compile(r"IBAN|\bUA\d{10}|реквізити\s*:", re.I)              # реквізити вже надіслані
+# допродаж до оформлення — не точка зупинки (власник 10.12)
+UPSELL = re.compile(r"повн\w*\s+догляд|підібрати\s+(ще\s+)?(гель|тонер|крем|сироватк|догляд)|"
+                    r"додати\s+до\s+(замовлення|нього|неї)|в\s+комплексі|для\s+кращого\s+результату", re.I)
+AGREE = re.compile(r"^\s*(так|да|ага|бажаю|беру|давайте|хочу|оформ|можна|підходить|згодна)|"
+                   r"\b\d+\s*(мл|ml)\b|один\s+флакон", re.I)
+VOL = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мл|ml|г)\b", re.I)
 
 # крок за ОСТАННІМ питанням менеджерки (порядок важливий)
 STOPS = [
@@ -77,13 +97,15 @@ SKIP_STOPS = {"payment": "крок оплати — веде менеджерк�
               "wait": "«чекати 3–5 днів» — веде менеджерка", "anketa": "анкета — окремий тест шаблону"}
 STOP_UA = {"try": "«бажаєте спробувати?»", "volume": "вибір об'єму", "consult": "консультація",
            "need_info": "догляд ще не підібрали", "question": "питання менеджерки без відповіді",
-           "order": "«рахуємо?» — обрала"}
+           "order": "«рахуємо?» — обрала", "agreed": "погодилась, але не оформила",
+           "pay_promised": "обіцяла оплатити"}
 
 # у пам'яті процесу: чати, які не зміняться без нового повідомлення (не перечитуємо кожен прохід)
-_STATIC_REASONS = {"немає розмови", "лише кнопка реклами — не розмова", "останнє слово за клієнткою"}
+_STATIC_REASONS = {"немає розмови", "лише кнопка реклами — не розмова", "останнє слово за клієнткою",
+                   "лише питала ціну — не розмова"}
 _seen: dict = {}   # chat_id → lastMessageCreatedAt
 
-VOL_PRICE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мл|ml|г)\.?\s*[-–—:]?\s*(\d[\d\s]*?)\s*(?:грн|₴)", re.I)
+VOL_PRICE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мл|ml|г)\.?[\s\-–—:=💰]*(\d[\d\s]*?)\s*(?:грн|₴)", re.I)
 
 
 def mode() -> str:
@@ -114,22 +136,77 @@ def smallest_offer(texts: list) -> Optional[tuple]:
     return (best[1], best[2]) if best and len(vols) > 1 else None
 
 
+def _unit(u: str) -> str:
+    return u.lower().replace("ml", "мл")
+
+
+def smallest_any(text: str) -> Optional[tuple]:
+    """Найменший об'єм у картці (навіть якщо об'єм один): ('10 мл', '375')."""
+    best = None
+    for v, unit, price in VOL_PRICE.findall(text or ""):
+        vol = float(v.replace(",", "."))
+        if best is None or vol < best[0]:
+            best = (vol, f"{v} {_unit(unit)}", re.sub(r"\s", "", price))
+    return (best[1], best[2]) if best else None
+
+
+def last_priced(texts: list) -> str:
+    return next((t for t in reversed(texts) if VOL_PRICE.search(t or "")), "")
+
+
+def chosen_offer(vol_sources: list, price_texts: list) -> Optional[tuple]:
+    """Обраний об'єм і його ціна: об'єм — з першого джерела, де він є; ціна — з найсвіжішої картки з цим об'ємом.
+    Без явного об'єму — лише якщо в останній картці об'єм один."""
+    vol = None
+    for t in vol_sources:
+        m = VOL.search(t or "")
+        if m:
+            vol = float(m.group(1).replace(",", "."))
+            break
+    for t in reversed(price_texts):
+        found = VOL_PRICE.findall(t or "")
+        if not found:
+            continue
+        if vol is None:
+            if len({float(v.replace(",", ".")) for v, _, _ in found}) == 1:
+                v, u, p = found[0]
+                return f"{v} {_unit(u)}", re.sub(r"\s", "", p)
+            return None
+        for v, u, p in found:
+            if float(v.replace(",", ".")) == vol:
+                return f"{v} {_unit(u)}", re.sub(r"\s", "", p)
+    return None
+
+
 def hello(now: datetime) -> str:
     return "Доброго вечора" if now.astimezone(KYIV).hour >= 18 else "Доброго дня"
 
 
-def render(stop: str, now: datetime, product: Optional[str] = None, offer: Optional[tuple] = None) -> tuple:
-    """→ (текст, фактичний варіант). Без назви або ціни для «об'єму» — текст «чи вдалося визначитися»."""
+def render(stop: str, now: datetime, product: Optional[str] = None, offer: Optional[tuple] = None,
+           chosen: Optional[tuple] = None, two: Optional[list] = None) -> tuple:
+    """→ (текст, фактичний варіант). Без назви засобу — загальні тексти.
+    two = [(назва, об'єм, ціна), (назва, об'єм, ціна)] — дві картки в чаті."""
     h = hello(now)
+    if stop == "pay_promised":
+        if product and chosen:
+            return TEXT_PAY.format(hello=h, item=f"{product} {chosen[0]}", price=chosen[1]), "pay"
+        return TEXT_PAY_PLAIN.format(hello=h), "pay_plain"
+    if stop == "agreed":
+        if product and chosen:
+            return TEXT_AGREED.format(hello=h, item=f"{product} {chosen[0]}", price=chosen[1]), "agreed"
+        return TEXT_ORDER.format(hello=h), "order"
+    if stop in ("volume", "try") and two and len(two) >= 2:
+        (a, va, pa), (b, vb, pb) = two[:2]
+        return TEXT_TWO.format(hello=h, a=a, va=va, pa=pa, b=b, vb=vb, pb=pb), "two"
     if stop == "order":
         return TEXT_ORDER.format(hello=h), "order"
     if stop == "question":
         return TEXT_QUESTION.format(hello=h), "question"
     if stop == "need_info":
         return TEXT_NEED_INFO.format(hello=h), "need_info"
-    if stop == "volume" and product and offer:
+    if stop in ("volume", "try") and product and offer:
         return TEXT_VOLUME.format(hello=h, product=product, volume=offer[0], price=offer[1]), "volume"
-    if stop == "volume" and product:
+    if stop in ("volume", "try") and product:
         return TEXT_SINGLE.format(hello=h, product=product), "single"   # власник 08.12: один об'єм — варіант А
     if stop == "consult":
         return TEXT_CONSULT.format(hello=h, product=product or "догляду"), "consult"
@@ -146,6 +223,9 @@ class Verdict:
     block_at: Optional[datetime] = None
     manager_texts: list = field(default_factory=list)
     last_client_text: str = ""
+    product_texts: list = field(default_factory=list)   # для назви засобу (agreed / pay_promised — до допродажу)
+    chosen: Optional[tuple] = None                      # (об'єм, ціна) для agreed / pay_promised
+    cards: list = field(default_factory=list)           # картки з цінами в останньому блоці менеджерки
 
 
 def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
@@ -161,13 +241,29 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
                   and not QUICK.match((m.get("text") or "").strip()) for m in cl)
     if not engaged:
         return Verdict(False, "лише кнопка реклами — не розмова")
+    # власник 10.12: лише питала ціну (хоч і кілька разів), на питання не відповідала — не розмова
+    if all(PRICE_ONLY.match((m.get("text") or "").strip()) or QUICK.match((m.get("text") or "").strip())
+           for m in cl if (m.get("text") or "").strip()):
+        return Verdict(False, "лише питала ціну — не розмова")
     last_c = cl[-1]
     lc_at = _ts(last_c["createdAt"])
     block = [m for m in msgs if not _is_client(m, uid) and _ts(m["createdAt"]) > lc_at]
     if not block:
         return Verdict(False, "останнє слово за клієнткою")
     lc_text = (last_c.get("text") or "").strip()
-    recent = [(m.get("text") or "") for m in cl if lc_at - _ts(m["createdAt"]) <= timedelta(hours=NO_LOOKBACK_H)]
+    outs = [m for m in msgs if not _is_client(m, uid)]
+    # крок оплати: менеджерка спитала про оплату, клієнтка пообіцяла («завтра оплачу») — нагадуємо (власник 10.12)
+    pq = next((m for m in reversed(outs) if "?" in (m.get("text") or "") and PAY_Q.search(m.get("text") or "")), None)
+    promise = None
+    if pq:
+        after = [m for m in cl if _ts(m["createdAt"]) > _ts(pq["createdAt"])]
+        promise = next((m for m in after if PROMISE.search(m.get("text") or "")), None)
+        if promise and any(m.get("attachments") or m.get("attachmentUrl") for m in after):
+            return Verdict(False, "після питання про оплату клієнтка надіслала файл (квитанція?)", final=True)
+        if promise and any(REQS.search(m.get("text") or "") for m in outs):
+            return Verdict(False, "реквізити вже надіслані — веде менеджерка", final=True)
+    recent = [(m.get("text") or "") for m in cl if lc_at - _ts(m["createdAt"]) <= timedelta(hours=NO_LOOKBACK_H)
+              and m is not promise]
     if any(NO.search(t.strip()) for t in recent):
         return Verdict(False, "клієнтка: подумаю / пізніше / ні", final=True)
     b_at = _ts(block[0]["createdAt"])
@@ -179,16 +275,34 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
     full = " | ".join(t for t in texts if t)
     if DONE.search(full):
         return Verdict(False, "замовлення оформлено в чаті", final=True)
-    reply = [t for t in texts if t]
-    lastq = next((t for t in reversed(reply) if "?" in t), reply[-1] if reply else "")
-    stop = stop_of(lastq) if lastq else "consult"
-    if stop == "consult" and "?" in lastq:
-        stop = "question"   # менеджерка щось спитала, а клієнтка не відповіла — нагадуємо про питання
-    out_texts = [(m.get("text") or "") for m in msgs if not _is_client(m, uid)]
-    if stop not in SKIP_STOPS and stop != "question" and not any(PRICE_SENT.search(t) for t in out_texts):
-        stop = "need_info"   # ще нічого не порадили — питаємо, що турбує (власник 09.12)
+    out_texts = [(m.get("text") or "") for m in outs]
+    reply = [t for t in texts if t and not UPSELL.search(t)]   # допродаж — не точка зупинки
+    prev = next((m for m in reversed(outs) if _ts(m["createdAt"]) < lc_at and (m.get("text") or "").strip()), None)
+    prev_t = (prev.get("text") or "").strip() if prev else ""
+    product_texts, chosen = [], None
+    if promise:
+        stop = "pay_promised"
+        product_texts = [(m.get("text") or "") for m in outs if _ts(m["createdAt"]) < _ts(pq["createdAt"])]
+        vol_src = [(m.get("text") or "") for m in reversed(cl) if _ts(m["createdAt"]) < _ts(pq["createdAt"])]
+        vol_src += [t for t in reversed(product_texts) if len(t) < 80]
+        chosen = chosen_offer(vol_src, product_texts)
+    elif (AGREE.search(lc_text) and "?" not in lc_text and "?" in prev_t and not PRICE_FU.search(prev_t)
+          and stop_of(prev_t) in ("try", "volume", "order") and not any("?" in t for t in reply)):
+        stop = "agreed"   # сказала «так» / обрала об'єм, далі тиша (або лише допродаж)
+        product_texts = [(m.get("text") or "") for m in outs if _ts(m["createdAt"]) < lc_at]
+        chosen = chosen_offer([lc_text, prev_t], product_texts)
+    else:
+        if not reply:
+            reply = [t for t in texts if t]
+        lastq = next((t for t in reversed(reply) if "?" in t), reply[-1] if reply else "")
+        stop = stop_of(lastq) if lastq else "consult"
+        if stop == "consult" and "?" in lastq:
+            stop = "question"   # менеджерка щось спитала, а клієнтка не відповіла — нагадуємо про питання
+        if stop not in SKIP_STOPS and stop != "question" and not any(PRICE_SENT.search(t) for t in out_texts):
+            stop = "need_info"   # ще нічого не порадили — питаємо, що турбує (власник 09.12)
     v = Verdict(False, "", stop=stop, client_last=lc_at, block_at=b_at, last_client_text=lc_text,
-                manager_texts=[(m.get("text") or "") for m in msgs if not _is_client(m, uid)])
+                manager_texts=out_texts, product_texts=product_texts, chosen=chosen,
+                cards=[t for t in texts if VOL_PRICE.search(t)])
     if stop in SKIP_STOPS:
         v.reason, v.final = SKIP_STOPS[stop], True
         return v
@@ -204,16 +318,22 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
 
 # ---------- назва засобу (родовий відмінок: «щодо крему …») ----------
 
-_PRODUCT_PROMPT = (
-    "Нижче повідомлення менеджерки магазину косметики клієнтці в Instagram (найсвіжіші в кінці). "
-    "Визнач ОДИН засіб, який обговорювали останнім. Поверни тільки JSON "
-    '{"product": "<коротка назва в родовому відмінку, щоб читалось «питання щодо …», '
-    'напр. «крему з вітаміном К USOLAB» або «сироватки Azulene Cica»>"} '
-    'або {"product": null}, якщо засобів кілька (набір/догляд з кількох) чи назва незрозуміла. Не вигадуй.'
-)
+_CASES = {
+    "gen": ("родовому відмінку, щоб читалось «питання щодо …»", "«крему з вітаміном К USOLAB» або «сироватки Azulene Cica»"),
+    "acc": ("знахідному відмінку, щоб читалось «оформлюємо для вас …»", "«крем з вітаміном К USOLAB» або «сироватку Azulene Cica»"),
+    "nom": ("називному відмінку, щоб читалось «ваше замовлення: …»", "«крем з вітаміном К USOLAB» або «сироватка Azulene Cica»"),
+}
 
 
-async def extract_product(manager_texts: list) -> Optional[str]:
+def _product_prompt(case: str) -> str:
+    how, ex = _CASES.get(case, _CASES["gen"])
+    return ("Нижче повідомлення менеджерки магазину косметики клієнтці в Instagram (найсвіжіші в кінці). "
+            "Визнач ОДИН засіб, який обговорювали останнім. Поверни тільки JSON "
+            f'{{"product": "<коротка назва (2–5 слів) в {how}, напр. {ex}>"}} '
+            'або {"product": null}, якщо засобів кілька (набір/догляд з кількох) чи назва незрозуміла. Не вигадуй.')
+
+
+async def extract_product(manager_texts: list, case: str = "gen") -> Optional[str]:
     from src.config import settings
     if not settings.ANTHROPIC_API_KEY:
         return None
@@ -225,7 +345,7 @@ async def extract_product(manager_texts: list) -> Optional[str]:
         client = AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
         resp = await client.messages.create(
             model="claude-opus-5-5", max_tokens=1024, output_config={"effort": "low"},
-            system=_PRODUCT_PROMPT, messages=[{"role": "user", "content": text}],
+            system=_product_prompt(case), messages=[{"role": "user", "content": text}],
         )
         if resp.stop_reason == "refusal":
             return None
@@ -317,9 +437,20 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
             row = {**base, "grp": g, "decision": "send" if g == "A" else "control",
                    "product": None, "message": None, "variant": None, "sent_at": None, "sent_ok": None, "error": None}
             if g == "A":
-                product = await extract_product(v.manager_texts) if v.stop in ("volume", "consult") else None
-                offer = smallest_offer(v.manager_texts) if v.stop == "volume" else None
-                text, variant = render(v.stop, now, product, offer)
+                product = offer = two = None
+                if v.stop in ("volume", "try") and len(v.cards) >= 2:
+                    two = []
+                    for card in v.cards[:2]:
+                        name, small = await extract_product([card], "acc"), smallest_any(card)
+                        if name and small:
+                            two.append((name, small[0], small[1]))
+                    two = two if len(two) == 2 else None
+                if v.stop in ("volume", "consult", "try") and not two:
+                    product = await extract_product(v.manager_texts)
+                    offer = smallest_offer([last_priced(v.manager_texts)]) if v.stop in ("volume", "try") else None
+                elif v.stop in ("agreed", "pay_promised") and v.chosen:
+                    product = await extract_product(v.product_texts, "acc" if v.stop == "agreed" else "nom")
+                text, variant = render(v.stop, now, product, offer, v.chosen, two)
                 row.update(product=product, message=text, variant=variant)
                 if m == "live" and not dry and sent < MAX_SENDS_PER_RUN:
                     try:
