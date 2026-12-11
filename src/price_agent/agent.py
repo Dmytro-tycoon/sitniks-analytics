@@ -310,7 +310,8 @@ async def notify_sent(chat: dict, ad_title: str, question: str, steps: list, ad_
     """Повідомлення в «Чернетки» про відповідь агента. Рішення власника 04.12.2026: лише кому й о котрій
     (без копії самої відповіді); попередження — тільки якщо фото не дійшло."""
     t = datetime.now(KYIV).strftime("%H:%M")
-    await notify_text(f"🤖 {t} · {SRC_NAME.get(chat.get('initialSource'), 'Facebook')} · {chat.get('userName') or '—'}\n"
+    agent = "«Хочу Догляд!»" if question == "Хочу Догляд!" else "«Ціна?»"   # власник 11.12: видно, який агент відповів
+    await notify_text(f"🤖 {agent} {t} · {SRC_NAME.get(chat.get('initialSource'), 'Facebook')} · {chat.get('userName') or '—'}\n"
                       f"🔗 {sitniks_link(chat['id'])}"
                       + (f"\n⚠️ фото не дійшло: {img_err[:120]}" if img_err else ""))
 
