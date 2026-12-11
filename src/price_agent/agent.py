@@ -46,8 +46,9 @@ SRC_NAME = {"facebook": "Facebook", "instagram": "Instagram"}
 
 # ---------- «Хочу Догляд!» (власник 10.12.2026) ----------
 # Агент відповідає ОДИН раз на кнопку «Хочу Догляд!»; будь-яка наступна репліка клієнтки → менеджерці
-# (та сама передача, що й у «Ціна?»). Тест власника: 50/50 «питання» vs «картка засобу з реклами»,
-# тиждень з дня бойового запуску. Режим DG_AGENT_MODE: off | shadow (за замовчуванням) | live.
+# (та сама передача, що й у «Ціна?»). Рішення власника 11.12: ЛИШЕ питання, без картки засобу з реклами
+# (історія 10.11–07.12, 1 696 чатів: питання 6,7% замовлень vs картка 4,6%). Тест 50/50 скасовано.
+# Режим DG_AGENT_MODE: off | shadow (за замовчуванням) | live.
 DG = re.compile(r"^\s*хочу\s+догляд\W*$", re.I)
 DG_NEUTRAL = re.compile(r"^\s*(\+|так|да|вітаю|привіт\w*|здравствуйте|добр\w+\s+(день|дня|ранку|вечора|вечір))\W*$", re.I)
 WAIT_DG_SEC = 20             # власник 10.12: 20 с (+до 10 с опитування) — чекаємо, чи не допише клієнтка (ціна → «Ціна?», інше → менеджерці)
@@ -61,8 +62,8 @@ def dg_mode() -> str:
 
 
 def dg_variant(chat_id: str) -> str:
-    """Тест власника 10.12: половина чатів — питання, половина — картка засобу з реклами."""
-    return "card" if int(hashlib.sha1(("dg:" + chat_id).encode()).hexdigest(), 16) % 2 == 0 else "question"
+    """Власник 11.12: завжди питання (тест 50/50 з карткою скасовано)."""
+    return "question"
 
 
 def is_ad_echo(t: str, title: str) -> bool:
@@ -80,10 +81,8 @@ def dg_state(texts: list) -> str:
 
 
 def dg_reply(variant: str, card: Optional[dict]) -> tuple:
-    """→ (кроки, фактичний варіант). Картка — лише якщо вона є для цієї реклами."""
-    if variant == "card" and card:
-        return build_reply(card), "card"
-    return [{"text": GREETING}, {"text": TEXT_DG_Q}], ("question" if variant == "question" else "question_nocard")
+    """→ (кроки, фактичний варіант). Власник 11.12: лише привітання + питання, картку не надсилаємо."""
+    return [{"text": GREETING}, {"text": TEXT_DG_Q}], "question"
 
 
 def sources() -> list:
@@ -505,7 +504,7 @@ class Agent:
         return img_err
 
     async def handle_dg(self, sc, chat: dict, now: datetime, ad: Optional[dict], ad_at: str):
-        """«Хочу Догляд!»: одна відповідь (питання або картка — тест 50/50), далі — менеджерка."""
+        """«Хочу Догляд!»: одна відповідь (питання «що турбує?»), далі — менеджерка."""
         cid = chat["id"]
         m = dg_mode()
         self.done.add(cid)
@@ -782,8 +781,8 @@ async def dg_report_lines(sc, rows: list) -> str:
     head = "🟢 Агент «Хочу Догляд!»" if dm == "live" else "👻 Агент «Хочу Догляд!» — тіньовий режим (нічого НЕ надіслано)"
     from collections import Counter
     cnt = Counter(r.get("variant") for r in rows)
-    out = [f"{head}\nЗвернень сьогодні: {len(rows)} · питання: {cnt.get('question', 0)} · картка: {cnt.get('card', 0)}"
-           f" · питання (немає картки): {cnt.get('question_nocard', 0)} · без реклами: {cnt.get('question_noad', 0)}"]
+    out = [f"{head}\nЗвернень сьогодні: {len(rows)} · з реклами: {cnt.get('question', 0) + cnt.get('card', 0) + cnt.get('question_nocard', 0)}"
+           f" · без реклами: {cnt.get('question_noad', 0)}"]
     for r in rows[-12:]:
         msgs = sorted(await sc.get_chat_messages(r["chat_id"]), key=lambda x: x["createdAt"])
         mg = [x for x in msgs if is_human_mgr(x) and x["createdAt"] > r["detected_at"][:19]]

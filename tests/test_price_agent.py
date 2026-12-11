@@ -119,19 +119,14 @@ def test_dg_waits_then_answers_with_variant():
     logged, _ = _run_dg([dict(x) for x in msgs], 4, card=CARD)
     r = logged[0]
     assert r["trigger"] == "dg" and r["mode"] == "shadow" and r["sent_ok"] is None
-    want = A.dg_variant("c1")
-    assert r["variant"] == want
-    if want == "card":
-        assert r["reply"][-1]["text"] == A.Q_COMBO and any("img" in s for s in r["reply"])
-    else:
-        assert r["reply"][-1]["text"] == A.TEXT_DG_Q
+    assert r["variant"] == "question" and r["card_found"]          # картка є, але не надсилаємо (власник 11.12)
+    assert r["reply"][-1]["text"] == A.TEXT_DG_Q and not any("img" in s for s in r["reply"])
 
 
-def test_dg_variant_without_card_is_question():
-    steps, v = A.dg_reply("card", None)
-    assert v == "question_nocard" and steps[-1]["text"] == A.TEXT_DG_Q
-    steps, v = A.dg_reply("card", CARD)
-    assert v == "card"
+def test_dg_always_question():
+    for card in (None, CARD):
+        steps, v = A.dg_reply(A.dg_variant("x"), card)
+        assert v == "question" and steps[-1]["text"] == A.TEXT_DG_Q
 
 
 def test_dg_other_text_or_price_not_dg():
@@ -154,7 +149,5 @@ def test_dg_without_ad_and_manager_first():
     assert logged == []
 
 
-def test_dg_split_is_about_half():
-    from collections import Counter
-    c = Counter(A.dg_variant(f"chat{i}") for i in range(2000))
-    assert 900 < c["card"] < 1100
+def test_dg_no_split():
+    assert {A.dg_variant(f"chat{i}") for i in range(200)} == {"question"}
