@@ -75,6 +75,10 @@ TEXT_TWO = ("{hello}! ✨\nДля першого знайомства раджу
             "і {b} {vb} за {pb} грн 🌷 Оформити для вас обидва чи почнемо з одного? 😊")
 TEXT_CONSULT = ("{hello}! 🌿\nПідкажіть, будь ласка, чи залишились у вас ще питання? 😊 "
                 "Із задоволенням відповім і допоможу обрати 💛")
+# власник 11.12: клієнтка пообіцяла надіслати фото шкіри й не надіслала — нагадуємо саме про фото
+TEXT_PHOTO = ("{hello}! 🌿\nНагадую про фото шкіри без макіяжу — коли вам буде зручно 🤍 "
+              "Так я зможу точно підібрати для вас догляд 🌷")
+PHOTO_PROMISE = re.compile(r"сфотограф|(надішлю|скину|відправлю|зроблю)\s+фото|фото\s+(надішлю|скину|відправлю|зроблю|пізніше|ввечері|завтра)", re.I)
 # власник 10.12: на питання вже відповіли — ближче до покупки
 TEXT_CONSULT_P = ("{hello}! 🌿\nПідкажіть, будь ласка, чи бажаєте спробувати {product}? 😊 "
                   "Якщо залишились питання — із задоволенням відповім 🌷")
@@ -115,7 +119,7 @@ SKIP_STOPS = {"payment": "крок оплати — веде менеджерк�
 STOP_UA = {"try": "«бажаєте спробувати?»", "volume": "вибір об'єму", "consult": "консультація",
            "need_info": "догляд ще не підібрали", "question": "питання менеджерки без відповіді",
            "order": "«рахуємо?» — обрала", "agreed": "погодилась, але не оформила",
-           "pay_promised": "обіцяла оплатити"}
+           "pay_promised": "обіцяла оплатити", "photo": "обіцяла фото шкіри"}
 
 # у пам'яті процесу: чати, які не зміняться без нового повідомлення (не перечитуємо кожен прохід)
 _STATIC_REASONS = {"немає розмови", "лише кнопка реклами — не розмова", "останнє слово за клієнткою",
@@ -184,18 +188,46 @@ def kind_of(card: str) -> Optional[str]:
     return "тонер" if k == "міст" else k
 
 
+EYE = re.compile(r"для\s+(шкіри\s+)?(навколо\s+)?очей|навколо\s+очей|\beye\b|повік", re.I)
+SPF = re.compile(r"SPF\s*(\d+\+?)?", re.I)
+ADJ = re.compile(r"^[а-яґєіїʼ'-]+(ий|ій|а|е|і)$", re.I)
+
+
+def name_of(card: str, k: str, plain: bool = True) -> str:
+    """Назва засобу для набору: «крем для очей», «крем SPF 50+»; plain=False — ще й прикметник
+    з назви («заспокійливий крем»), щоб розрізнити однакові типи."""
+    head = (card or "")[:160]
+    if EYE.search(head) and k in ("крем", "сироватка", "гель", "маска", "крем-гель"):
+        return f"{k} для очей"
+    m = SPF.search(head)
+    if m and k in ("крем", "флюїд", "емульсія", "крем-гель"):
+        return f"{k} SPF {m.group(1)}" if m.group(1) else f"{k} SPF"
+    if not plain:
+        words = re.findall(r"[А-Яа-яҐґЄєІіЇїʼ'-]+", head.split("\n")[0])
+        for w in words:
+            if w.lower().startswith(k[:4]):
+                break
+            if ADJ.match(w) and len(w) > 4:
+                return f"{w.lower()} {k}"
+    return k
+
+
 def set_offer(cards: list, manager_texts: list) -> Optional[tuple]:
     """3+ картки → ('гель 50 мл, тонер 50 мл і крем 15 мл', '2361', '4745' | None)."""
     big = [c for c in cards if len(c) >= 80]
     if len(big) < 3:
         return None
-    items, total = [], 0
+    items, total, parts = [], 0, []
     for c in big:
         k, sm_ = kind_of(c), smallest_any(c)
         if not k or not sm_:
             return None
-        items.append(f"{k} {sm_[0]}")
+        parts.append((c, k, sm_))
         total += int(sm_[1])
+    names = [name_of(c, k) for c, k, _ in parts]
+    kinds = [k for _, k, _ in parts]   # кілька кремів — безіменному додаємо прикметник («заспокійливий крем»)
+    names = [name_of(c, k, plain=False) if n == k and kinds.count(k) > 1 else n for (c, k, _), n in zip(parts, names)]
+    items = [f"{n} {sm_[0]}" for n, (_, _, sm_) in zip(names, parts)]
     full = None
     for t in reversed(manager_texts):
         m = SET_PRICE.search(t or "")
@@ -253,6 +285,8 @@ def render(stop: str, now: datetime, product: Optional[str] = None, offer: Optio
     """→ (текст, фактичний варіант). Без назви засобу — загальні тексти.
     two = [(назва, об'єм, ціна), (назва, об'єм, ціна)] — дві картки в чаті."""
     h = hello(now)
+    if stop == "photo":
+        return TEXT_PHOTO.format(hello=h), "photo"
     if stop == "pay_promised":
         if product and chosen:
             return TEXT_PAY.format(hello=h, item=f"{product} {chosen[0]}", price=chosen[1]), "pay"
@@ -371,6 +405,10 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
         if later_q and not PAY_Q.search(later_q) and _ts(block[0]["createdAt"]) > _ts(promise["createdAt"]):
             stop = "question"   # після обіцянки менеджерка спитала інше (напр. «лише Нова пошта, підходить?»)
             question_ctx = [lc_text] + reply
+    elif (PHOTO_PROMISE.search(lc_text) and any("фото" in t.lower() for t in out_texts)
+          and not any(m.get("attachments") not in (None, [], "[]") or m.get("attachmentUrl")
+                      for m in cl if _ts(m["createdAt"]) >= lc_at)):
+        stop = "photo"   # пообіцяла фото шкіри — нагадуємо саме про фото (власник 11.12)
     elif (AGREE.search(lc_text) and "?" not in lc_text and "?" in prev_t and not PRICE_FU.search(prev_t)
           and stop_of(prev_t) in ("try", "volume", "order") and not any("?" in t for t in reply)):
         stop = "agreed"   # сказала «так» / обрала об'єм, далі тиша (або лише допродаж)

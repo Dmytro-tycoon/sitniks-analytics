@@ -257,3 +257,26 @@ def test_set_price_only_from_current_offer():
     v = sm.classify(msgs, UID, False, NOW)
     kit = sm.set_offer(v.cards, v.set_ctx)
     assert kit == ("крем-гель 50 мл, тонер 50 мл і крем 10 мл", "770", None), (v.stop, v.reason, kit)
+
+
+def test_photo_promised():
+    msgs = [_m(30, "Хочу Догляд!", True), _m(29.5, "Що турбує?"), _m(29, "Висипи", True),
+            _m(28.9, "Зможете надіслати фото шкіри, без макіяжу?"),
+            _m(23, "Тоді буду вдома, сфотографую і надішлю", True), _m(22.9, "Гаразд 😊")]
+    v = sm.classify(msgs, UID, False, NOW)
+    assert v.ok and v.stop == "photo"
+    text, var = sm.render("photo", NOW, None, None)
+    assert var == "photo" and "фото шкіри без макіяжу" in text
+    # фото вже надіслала — не нагадуємо про фото
+    msgs2 = msgs[:-1] + [dict(_m(22.95, "", True), attachments=["x.jpg"]), _m(22.9, "Дякую)")]
+    assert sm.classify(msgs2, UID, False, NOW).stop != "photo"
+
+
+def test_set_names_distinct():
+    cards = ["Нормалізуючий гель для вмивання Bio Intensive Foaming K Cleanser … Розпив: 50 мл - 339 грн 100 мл - 590 грн",
+             "ЗВОЛОЖУЮЧИЙ КРЕМ SPF 50+ Moisturising cream SPF 50+ AG Skin … Розпив: 10 мл - 290 грн 50 мл - 1100 грн",
+             "🟣 Заспокійливий ламелярний крем USOLAB Bio Azulene Cica Cream … Розпив: 10 мл - 310 грн 30 мл - 800 грн",
+             "Інтенсивний омолоджуючий крем для очей Bio Renaturation Repair Eye Cream … Розпив: 5 мл - 495 грн"]
+    names, total, _ = sm.set_offer(cards, [])
+    assert names == "гель 50 мл, крем SPF 50+ 10 мл, заспокійливий крем 10 мл і крем для очей 5 мл", names
+    assert total == str(339 + 290 + 310 + 495)
