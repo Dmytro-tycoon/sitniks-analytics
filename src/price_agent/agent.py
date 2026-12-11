@@ -349,14 +349,18 @@ async def active_managers(sc) -> dict:
     return act
 
 
-async def set_status(sc, cid: str, status: str) -> bool:
-    try:
-        r = await sc.client.patch(f"{sc.base_url}/chats/{cid}/status", headers=sc.headers, json={"status": status})
-        if r.status_code >= 300:
-            print(f"[price_agent] set_status {status} → {r.status_code} {r.text[:150]}", flush=True)
-        return r.status_code < 300
-    except Exception:  # noqa: BLE001
-        return False
+async def set_status(sc, cid: str, status: str, tries: int = 4) -> bool:
+    """11.12: ~1 з 6 спроб Sitniks відхиляв разово (повтор вручну одразу спрацював) → до 4 спроб з паузою."""
+    for i in range(tries):
+        try:
+            r = await sc.client.patch(f"{sc.base_url}/chats/{cid}/status", headers=sc.headers, json={"status": status})
+            if r.status_code < 300:
+                return True
+            print(f"[price_agent] set_status {status} → {r.status_code} {r.text[:150]} (спроба {i + 1})", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[price_agent] set_status {status} error: {str(e)[:150]} (спроба {i + 1})", flush=True)
+        await asyncio.sleep(3 * (i + 1))
+    return False
 
 
 async def watch_replies(sc):

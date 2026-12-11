@@ -151,3 +151,24 @@ def test_dg_without_ad_and_manager_first():
 
 def test_dg_no_split():
     assert {A.dg_variant(f"chat{i}") for i in range(200)} == {"question"}
+
+
+def test_set_status_retries():
+    import asyncio
+    from unittest import mock
+    from src.price_agent import agent as A
+
+    class R:
+        def __init__(self, c): self.status_code = c; self.text = "x"
+    calls = []
+
+    async def patch(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("timeout")
+        return R(500 if len(calls) == 2 else 200)
+
+    sc = mock.Mock(); sc.base_url = "u"; sc.headers = {}; sc.client.patch = patch
+    with mock.patch.object(A.asyncio, "sleep", new=mock.AsyncMock()):
+        assert asyncio.run(A.set_status(sc, "c", "s")) is True
+    assert len(calls) == 3
