@@ -152,6 +152,11 @@ def setup_scheduler() -> AsyncIOScheduler:
     if silent_mid_mode() != "off":
         scheduler.add_job(silent_mid_job, CronTrigger(hour="11,17", minute=15, timezone=KIEV_TZ),
                           id="silent_mid", replace_existing=True, misfire_grace_time=30 * 60)
+    # Автозалишок ТОП-50 у «Закуп товару» (з 12.12.2026). STOCK_AUTO_MODE=off — вимкнути.
+    if os.getenv("STOCK_AUTO_MODE", "on") != "off":
+        from src.purchasing.stock_auto import run as stock_auto_run
+        scheduler.add_job(stock_auto_run, CronTrigger(hour=4, minute=40, timezone=KIEV_TZ),
+                          id="stock_auto", replace_existing=True)
     # daily_ads_sheet_job більше НЕ окремим cron — write_daily_sums_to_sheet
     # тепер викликається інлайн наприкінці send_daily_ads_report (05:20),
     # щоб уникнути конкуренції за Sitniks API rate-limit.

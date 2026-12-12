@@ -1,0 +1,32 @@
+from datetime import datetime
+from src.purchasing.stock_auto import ItemMap, serial_to_dt, volume_ml, KYIV
+
+
+def _rows():
+    return [
+        {"row": 2, "type": "розпив", "code": "U-5", "skus": ["U-5-10", "U-5-20"]},
+        {"row": 3, "type": "пакування", "code": "U-5-50", "skus": ["U-5-50"]},
+        {"row": 4, "type": "розпив", "code": "S4-27", "skus": ["S4-27", "S4-28"]},
+    ]
+
+
+def test_serial_to_dt_end_of_day():
+    # 46000 = 09.12.2025 → «після цього дня» = 10.12 00:00 Київ
+    assert serial_to_dt(46000) == datetime(2025, 12, 10, tzinfo=KYIV)
+    assert serial_to_dt("04.12.2026") == datetime(2026, 12, 5, tzinfo=KYIV)
+    assert serial_to_dt("") is None
+
+
+def test_volume_from_title_or_sku():
+    assert volume_ml("S4-28", "НЕВАГОМИЙ КРЕМ-ГЕЛЬ SPF50 Об'єм - 20, Бренд - S4Derma") == 20
+    assert volume_ml("U-5-20", "Крем ..., 20 мл (sku-U-5-20)") == 20
+    assert volume_ml("U-5-10", "Крем без обʼєму") == 10
+
+
+def test_item_map_pack_decant_unknown():
+    m = ItemMap(_rows())
+    assert m.resolve("U-5-50", "Крем, 50 мл") == ("U-5-50", 1.0)          # пакування — штуки
+    assert m.resolve("U-5-20", "Крем, 20 мл") == ("U-5", 20.0)            # розпив — мл
+    assert m.resolve("S4-28", "КРЕМ Об'єм - 20, Бренд - S4Derma") == ("S4-27", 20.0)
+    assert m.resolve("U-5-15", "Крем, 15 мл") is None                     # невідомий об'єм — не вгадуємо
+    assert "U-5-15" in m.unknown
