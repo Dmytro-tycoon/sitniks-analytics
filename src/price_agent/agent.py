@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import contextvars
 import re
 from datetime import datetime, timedelta
 from typing import Optional
@@ -49,7 +50,7 @@ SRC_NAME = {"facebook": "Facebook", "instagram": "Instagram"}
 # (та сама передача, що й у «Ціна?»). Рішення власника 11.12: ЛИШЕ питання, без картки засобу з реклами
 # (історія 10.11–07.12, 1 696 чатів: питання 6,7% замовлень vs картка 4,6%). Тест 50/50 скасовано.
 # Режим DG_AGENT_MODE: off | shadow (за замовчуванням) | live.
-DG = re.compile(r"^\s*хочу\s+догляд\W*$", re.I)
+DG = re.compile(r"^\s*((добр\w+\s+(день|дня|ранку|ранок|вечора|вечір)|вітаю|привіт\w*|здравствуйте)\W+)?хочу\s+догляд\W*$", re.I)
 DG_NEUTRAL = re.compile(r"^\s*(\+|так|да|вітаю|привіт\w*|здравствуйте|добр\w+\s+(день|дня|ранку|вечора|вечір))\W*$", re.I)
 WAIT_DG_SEC = 20             # власник 10.12: 20 с (+до 10 с опитування) — чекаємо, чи не допише клієнтка (ціна → «Ціна?», інше → менеджерці)
 TEXT_DG_Q = ("З радістю допоможу підібрати догляд 🤍 Підкажіть, будь ласка, що найбільше вас турбує? "
@@ -116,13 +117,16 @@ def _ts(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-_UID: dict = {}
+# 12.12: ContextVar, а не спільний dict — нічний «наздогін» іде окремою asyncio-задачею паралельно з tick;
+# спільна змінна перезаписувалась чужим userId → повідомлення клієнтки вважалось менеджерським
+# («manager replied first», агент не відповів на «Хочу Догляд!» о 07:30).
+_UID = contextvars.ContextVar("price_agent_uid", default=None)
 
 
 def is_mgr(m: dict) -> bool:
     """Повідомлення НЕ від клієнтки. Надійно — за sentBy != userId чату (повідомлення,
     надіслані через API агентом/автодотиском, приходять БЕЗ managerName)."""
-    uid = _UID.get("uid")
+    uid = _UID.get()
     if uid and m.get("sentBy"):
         return m.get("sentBy") != uid
     return bool((m.get("managerName") or "").strip())
@@ -134,7 +138,7 @@ def is_human_mgr(m: dict) -> bool:
 
 
 def bind_user(uid):
-    _UID["uid"] = uid
+    _UID.set(uid)
 
 
 def ad_message(msgs: list) -> Optional[dict]:

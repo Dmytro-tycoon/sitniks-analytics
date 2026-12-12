@@ -172,3 +172,32 @@ def test_set_status_retries():
     with mock.patch.object(A.asyncio, "sleep", new=mock.AsyncMock()):
         assert asyncio.run(A.set_status(sc, "c", "s")) is True
     assert len(calls) == 3
+
+
+def test_dg_greeting_prefix():
+    from src.price_agent.agent import dg_state
+    assert dg_state(["Добрий ранок, хочу догляд", "Хочу Догляд!"]) == "dg"
+    assert dg_state(["Вітаю! Хочу догляд"]) == "dg"
+    assert dg_state(["Хочу"]) == "other"
+    assert dg_state(["Хочу догляд для жирної шкіри"]) == "other"
+
+
+def test_uid_isolated_between_tasks():
+    """12.12: нічний «наздогін» (окрема задача) не повинен бачити userId чату з основного tick."""
+    import asyncio
+    from src.price_agent.agent import bind_user, is_mgr
+
+    async def catchup(seen):
+        bind_user("client_A")
+        await asyncio.sleep(0.02)          # тим часом tick прив'язує інший чат
+        seen.append(is_mgr({"sentBy": "client_A", "text": "Хочу Догляд!"}))
+
+    async def tick():
+        await asyncio.sleep(0.01)
+        bind_user("client_B")
+
+    async def main():
+        seen = []
+        await asyncio.gather(asyncio.create_task(catchup(seen)), asyncio.create_task(tick()))
+        return seen
+    assert asyncio.run(main()) == [False]
