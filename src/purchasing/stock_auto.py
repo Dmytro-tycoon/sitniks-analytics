@@ -275,6 +275,12 @@ def write(svc, rows, res, now, stats):
 
 async def run(dry=False):
     svc = build("sheets", "v4", credentials=_creds(), cache_discovery=False).spreadsheets()
+    if not dry:  # спершу дописати надходження з журналу рахунків (нові підтверджені артикули)
+        try:
+            from src.purchasing.receipts import sync as receipts_sync
+            print(f"[stock_auto] надходження з рахунків: +{len(receipts_sync(svc))}", flush=True)
+        except Exception as e:  # noqa
+            print(f"[stock_auto] надходження з рахунків: помилка {type(e).__name__}: {e}", flush=True)
     rows, receipts = read_sheet(svc)
     now = datetime.now(KYIV)
     res, active, n_orders, n_ttn, n_missing = await compute(rows, receipts, now)

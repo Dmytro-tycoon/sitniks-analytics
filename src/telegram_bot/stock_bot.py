@@ -61,3 +61,68 @@ async def cmd_stock(message: Message):
         await message.answer(f"❌ Помилка: {type(e).__name__}: {e}")
         return
     await message.answer(format_stock_report(rows), disable_web_page_preview=True)
+
+
+# ---------- Автонадходження з групи «Розрахунки з постачальниками» (13.12.2026) ----------
+# Бот у групі МОВЧИТЬ: читає посилання KeyCRM / bitrix і файли PDF/XLS, пише в «Закуп товару».
+# Потрібно: бот доданий у групу + у BotFather /setprivacy → Disable. RECEIPTS_MODE=off — вимкнути.
+import asyncio as _asyncio
+import io as _io
+import logging as _logging
+import os as _os
+
+import httpx as _httpx
+from aiogram import F
+
+_rlog = _logging.getLogger("receipts")
+_rlock = _asyncio.Lock()  # по одному документу: інакше два рахунки підряд займуть той самий вільний рядок
+try:
+    from zoneinfo import ZoneInfo as _ZI
+    _KYIV = _ZI("Europe/Kyiv")
+except Exception:  # pragma: no cover
+    _KYIV = None
+
+
+def _receipts_chat(message: Message) -> bool:
+    if _os.getenv("RECEIPTS_MODE", "on") == "off":
+        return False
+    want = _os.getenv("STOCK_RECEIPTS_CHAT_ID", "").strip()
+    if want:
+        return str(message.chat.id) == want
+    return "розрахунки з постачальниками" in (message.chat.title or "").lower()
+
+
+async def _ingest(data: bytes, filename: str, msg_dt: str, url: str = None):
+    from src.purchasing.receipts import ingest
+    try:
+        async with _rlock:
+            res = await _asyncio.to_thread(ingest, data, filename, msg_dt, url)
+        _rlog.info("receipts: %s %s", filename, res)
+    except Exception as e:  # noqa — у групу нічого не пишемо
+        _rlog.exception("receipts: failed %s: %s", filename, e)
+
+
+@stock_dp.message(F.chat.type.in_({"group", "supergroup"}))
+async def on_group_message(message: Message):
+    if not _receipts_chat(message):
+        return
+    from src.purchasing.receipts import URL_RE
+    msg_dt = message.date.astimezone(_KYIV).strftime("%Y-%m-%d %H:%M:%S")
+    text = (message.text or message.caption or "")
+    for u in URL_RE.findall(text):
+        u = u.rstrip(").,")
+        try:
+            async with _httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
+                r = await c.get(u)
+            if r.status_code == 200:
+                name = u.split("?")[0].rsplit("/", 1)[-1] or "doc.pdf"
+                await _ingest(r.content, name, msg_dt, u)
+            else:
+                _rlog.warning("receipts: %s HTTP %s", u[:80], r.status_code)
+        except Exception as e:  # noqa
+            _rlog.warning("receipts: download failed %s: %s", u[:80], e)
+    doc = message.document
+    if doc and (doc.file_name or "").lower().endswith((".pdf", ".xls", ".xlsx")) and (doc.file_size or 0) < 20_000_000:
+        buf = _io.BytesIO()
+        await message.bot.download(doc, destination=buf)
+        await _ingest(buf.getvalue(), doc.file_name, msg_dt)
