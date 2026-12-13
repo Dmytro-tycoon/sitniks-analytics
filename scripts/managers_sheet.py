@@ -2,7 +2,7 @@
 
   python scripts/managers_sheet.py create 2026-11      # створити вкладку «Листопад 26» (каркас + формули)
   python scripts/managers_sheet.py motivation          # таблиці коефіцієнтів FB і сайту на «Мотивація»
-  python scripts/managers_sheet.py scale2              # нова шкала IG/FB з AGENT_FROM (агент «Ціна?», 03.12.2026)
+  python scripts/managers_sheet.py scale2|scale3       # шкала IG/FB з AGENT_FROM («Ціна?») / DG_FROM («Хочу Догляд!»)
   python scripts/managers_sheet.py 2026-11-02 [--write]  # порахувати день (без --write лише друк)
 
 Винагорода за день = 3% × (ТО Instagram × К_Instagram + ТО Facebook × К_Facebook + ТО Сайт × К_Сайт),
@@ -57,8 +57,6 @@ IG_OWNER = "skin.one.ua"
 SITE_OWNERS = {"SKIN.ONE Viber", "SKIN. ONE", "SKIN-ONE Assistant"}
 SITE_PREFIX = "Сайт skin-one.com.ua"
 SITE_LOOKBACK = 14  # днів (з 25.11; було 7 — №18924 підтвердили через 13 днів): замовлення з сайту, створені раніше й підтверджені в цей день
-# Таблиці коефіцієнтів на «Мотивація»: (колонка «Факт», колонка «Коефіцієнт»), рядки 3–8
-COEF_COLS = {"Instagram": ("C", "D"), "Facebook": ("G", "H"), "Сайт": ("K", "L")}
 NEW_TABLES = {  # погоджено 30.10.2026 (сайт змінено 08.11.2026: план 60% → 55%); Instagram — чинна таблиця B1:D8
     "Facebook": ("F", 0.08, [(0.12, 1.3), (0.10, 1.1), (0.08, 1), (0.06, 0.85), (0.04, 0.75), (0, 0.7)]),
     "Сайт": ("J", 0.55, [(0.70, 1.3), (0.62, 1.1), (0.55, 1), (0.45, 0.85), (0.35, 0.75), (0, 0.7)]),  # 08.11
@@ -69,11 +67,29 @@ NEW_TABLES = {  # погоджено 30.10.2026 (сайт змінено 08.11.2
 # з цього дня Instagram і Facebook рахуються за новою шкалою (пороги ×≈1,5; модель на листопаді: 70 120 → 70 595 ₴).
 # Шкалу звірити на реальних даних 14.12.2026.
 AGENT_FROM = date(2026, 12, 4)
-COEF_COLS_V2 = {"Instagram": ("O", "P"), "Facebook": ("S", "T"), "Сайт": ("K", "L")}
-V2_TABLES = {
-    "Instagram": ("N", 0.37, [(0.43, 1.3), (0.40, 1.1), (0.37, 1), (0.33, 0.85), (0.28, 0.75), (0, 0.7)]),
-    "Facebook": ("R", 0.12, [(0.18, 1.3), (0.15, 1.1), (0.12, 1), (0.09, 0.85), (0.06, 0.75), (0, 0.7)]),
+# Агент «Хочу Догляд!» (LIVE 11.12.2026; власник 13.12: нова шкала з 12.12): його чати без відповіді клієнтки
+# теж не ліди (agent_only_chats бере всі записи price_agent_log). 12.12: ліди IG −12%, FB −14% →
+# пороги v2 ×1,14 / ×1,16 (модель 04–11.12: винагорода без змін). Звірити 18.12.
+DG_FROM = date(2026, 12, 12)
+# (колонка «Факт», колонка «Коефіцієнт», перший рядок шкали) на «Мотивація»; шкала — 6 рядків.
+# v2 власник переніс у B10:H17 (13.12), v3 — під нею B19:H26.
+COEF_COLS = {"Instagram": ("C", "D", 3), "Facebook": ("G", "H", 3), "Сайт": ("K", "L", 3)}
+COEF_COLS_V2 = {"Instagram": ("C", "D", 12), "Facebook": ("G", "H", 12), "Сайт": ("K", "L", 3)}
+COEF_COLS_V3 = {"Instagram": ("C", "D", 21), "Facebook": ("G", "H", 21), "Сайт": ("K", "L", 3)}
+V2_TABLES = {  # (колонка «План», рядок заголовка, план, пороги)
+    "Instagram": ("B", 10, 0.37, [(0.43, 1.3), (0.40, 1.1), (0.37, 1), (0.33, 0.85), (0.28, 0.75), (0, 0.7)]),
+    "Facebook": ("F", 10, 0.12, [(0.18, 1.3), (0.15, 1.1), (0.12, 1), (0.09, 0.85), (0.06, 0.75), (0, 0.7)]),
 }
+V3_TABLES = {
+    "Instagram": ("B", 19, 0.42, [(0.49, 1.3), (0.46, 1.1), (0.42, 1), (0.38, 0.85), (0.32, 0.75), (0, 0.7)]),
+    "Facebook": ("F", 19, 0.14, [(0.21, 1.3), (0.17, 1.1), (0.14, 1), (0.10, 0.85), (0.07, 0.75), (0, 0.7)]),
+}
+SCALES = {2: (AGENT_FROM, V2_TABLES, COEF_COLS_V2, "агент «Ціна?»"),
+          3: (DG_FROM, V3_TABLES, COEF_COLS_V3, "агенти «Ціна?» + «Хочу Догляд!»")}
+
+
+def scale_version(d: date) -> int:
+    return 3 if d >= DG_FROM else 2 if d >= AGENT_FROM else 1
 
 # ─── Розмітка блоку менеджерки (рядки відносно початку блоку, 0-based) ─────────
 BLOCK_H = 32
@@ -295,10 +311,10 @@ def _rgb(h):
     return {"red": int(h[0:2], 16) / 255, "green": int(h[2:4], 16) / 255, "blue": int(h[4:6], 16) / 255}
 
 
-def _coef_formula(ch, conv_ref, l_ref, s_ref, v2=False):
-    f, k = (COEF_COLS_V2 if v2 else COEF_COLS)[ch]
-    parts = ";".join(f"{conv_ref}>={MOTIVATION}!${f}${r};{MOTIVATION}!${k}${r}" for r in range(3, 9))
-    return f'=IF(OR(N({l_ref})>0;N({s_ref})>0);IFS({parts};TRUE;{MOTIVATION}!${k}$8);"")'
+def _coef_formula(ch, conv_ref, l_ref, s_ref, ver=1):
+    f, k, r0 = (SCALES[int(ver)][2] if int(ver) in SCALES else COEF_COLS)[ch]
+    parts = ";".join(f"{conv_ref}>={MOTIVATION}!${f}${r};{MOTIVATION}!${k}${r}" for r in range(r0, r0 + 6))
+    return f'=IF(OR(N({l_ref})>0;N({s_ref})>0);IFS({parts};TRUE;{MOTIVATION}!${k}${r0 + 5});"")'
 
 
 def create_month(year, month):
@@ -357,8 +373,8 @@ def create_month(year, month):
             for ci in day_cols:
                 c = col(ci)
                 dn = cols[ci - 4][1]
-                v2 = bool(dn) and date(year, month, dn) >= AGENT_FROM
-                grid[h + COEF][ci] = _coef_formula(ch, f"{c}{R(h + CONV)}", f"{c}{R(h + L)}", f"{c}{R(h + S)}", v2)
+                ver = scale_version(date(year, month, dn)) if dn else 1
+                grid[h + COEF][ci] = _coef_formula(ch, f"{c}{R(h + CONV)}", f"{c}{R(h + L)}", f"{c}{R(h + S)}", ver)
         grid[R_TOTAL][1] = "Разом"
         for rel, label in ((T_TO, "ТО всього, грн."), (T_S, "Продажі всього, к-сть"),
                            (T_REP, "Продажі повторних, к-сть"), (T_REP_PCT, "% повторних продажів"),
@@ -478,45 +494,49 @@ def setup_motivation():
     print("Таблиці Facebook і Сайт записано на «Мотивація»")
 
 
-def setup_scale_v2(year=AGENT_FROM.year, month=AGENT_FROM.month):
-    """Нова шкала IG (N1:P8) і FB (R1:T8) на «Мотивація» + переписує формули коефіцієнта IG/FB
-    у вкладці місяця для днів від AGENT_FROM (старі дні й місяці лишаються на старій шкалі)."""
+def setup_scale(ver, year=None, month=None):
+    """Шкала версії ver (2 — «Ціна?», 3 — + «Хочу Догляд!») на «Мотивація» + переписує формули коефіцієнта IG/FB
+    у вкладці місяця для днів цієї версії (раніші дні лишаються на своїй шкалі)."""
+    since, tables, _, label = SCALES[ver]
+    year, month = year or since.year, month or since.month
     svc = _svc()
     data = []
-    for ch, (c0, plan, rows) in V2_TABLES.items():
-        vals = [[f"{ch} з {AGENT_FROM:%d.%m.%Y} (агент «Ціна?»)", "", ""], ["План", "Факт", "Коефіцієнт"]]
+    for ch, (c0, r0, plan, rows) in tables.items():
+        vals = [[f"{ch} з {since:%d.%m.%Y} ({label})", "", ""], ["План", "Факт", "Коефіцієнт"]]
         vals += [[plan, th, k] for th, k in rows]
-        data.append({"range": f"'{MOTIVATION}'!{c0}1", "values": vals})
+        data.append({"range": f"'{MOTIVATION}'!{c0}{r0}", "values": vals})
     tab = tab_name(year, month)
     cols = month_columns(year, month)
     names = [r[0] if r else "" for r in svc.values().get(spreadsheetId=SHEET_ID,
                                                           range=f"'{tab}'!A1:A{BLOCK_H * len(BLOCKS)}").execute().get("values", [])]
+    n = 0
     for m in BLOCKS:
         top = names.index(m) - R_NAME + 1
         for ch in ("Instagram", "Facebook"):
             h = top + CH_ROW[ch]
             for i, (t, dn) in enumerate(cols):
-                if t != "day" or not dn or date(year, month, dn) < AGENT_FROM:
+                if t != "day" or not dn or scale_version(date(year, month, dn)) != ver:
                     continue
                 c = col(4 + i)
+                n += 1
                 data.append({"range": f"'{tab}'!{c}{h + COEF}", "values": [[_coef_formula(
-                    ch, f"{c}{h + CONV}", f"{c}{h + L}", f"{c}{h + S}", v2=True)]]})
+                    ch, f"{c}{h + CONV}", f"{c}{h + L}", f"{c}{h + S}", ver)]]})
     svc.values().batchUpdate(spreadsheetId=SHEET_ID, body={"valueInputOption": "USER_ENTERED", "data": data}).execute()
     sid = next(x["properties"]["sheetId"] for x in svc.get(spreadsheetId=SHEET_ID, fields="sheets.properties")
                .execute()["sheets"] if x["properties"]["title"] == MOTIVATION)
     req = []
-    for c0, _, _ in V2_TABLES.values():
+    for c0, r0, _, _ in tables.values():
         ci = ord(c0) - 65
-        req.append({"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 2, "endRowIndex": 8,
+        req.append({"repeatCell": {"range": {"sheetId": sid, "startRowIndex": r0 + 1, "endRowIndex": r0 + 7,
                                              "startColumnIndex": ci, "endColumnIndex": ci + 2},
                                    "cell": {"userEnteredFormat": {"numberFormat": {"type": "PERCENT", "pattern": "0%"}}},
                                    "fields": "userEnteredFormat.numberFormat"}})
-        req.append({"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": 2,
+        req.append({"repeatCell": {"range": {"sheetId": sid, "startRowIndex": r0 - 1, "endRowIndex": r0 + 1,
                                              "startColumnIndex": ci, "endColumnIndex": ci + 3},
                                    "cell": {"userEnteredFormat": {"textFormat": {"bold": True}}},
                                    "fields": "userEnteredFormat.textFormat.bold"}})
     svc.batchUpdate(spreadsheetId=SHEET_ID, body={"requests": req}).execute()
-    print(f"Нова шкала записана на «Мотивація» (N1:P8, R1:T8); формули «{tab}» з {AGENT_FROM:%d.%m} переведено")
+    print(f"Шкала v{ver} записана на «Мотивація»; у «{tab}» переписано {n} формул з {since:%d.%m}")
 
 
 def show(day, data):
@@ -539,8 +559,8 @@ if __name__ == "__main__":
         create_month(y, mth)
     elif args[:1] == ["motivation"]:
         setup_motivation()
-    elif args[:1] == ["scale2"]:
-        setup_scale_v2()
+    elif args[:1] in (["scale2"], ["scale3"]):
+        setup_scale(int(args[0][-1]))
     else:
         d = date.fromisoformat(args[0])
         res = asyncio.run(collect(d))
