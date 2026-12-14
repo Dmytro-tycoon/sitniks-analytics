@@ -78,17 +78,19 @@ TEXT_CONSULT = ("{hello}! 🌿\nПідкажіть, будь ласка, чи з
 # власник 14.12 (розбір 10–14.12): менеджерка сказала «немає в наявності» — пропонуємо інший об'єм / аналог
 TEXT_OOS = ("{hello}! 🌿\nПідкажіть, будь ласка, чи розглянете інший об'єм або схожий засіб? 😊 "
             "Із задоволенням підберу варіант, який є в наявності 🌷")
-OOS = re.compile(r"нема[єе]?\s+в\s+наявност|на\s*жаль,?\s+нема|нажаль,?\s+нема|закінчи(вся|лась|лись)|відсутн\w*\s+в\s+наявн", re.I)
+OOS = re.compile(r"нема[єе]?\s+в\s+наявност|на\s*жаль,?\s+нема|нажаль,?\s+нема|закінчи(вся|лась|лись)|відсутн\w*\s+в\s+наявн"
+                 r"|нема\w*\s+(такого|такої|цієї|цього)\b|\b(такого|такої|цієї|цього)\s+(\w+\s+)?нема|не\s+можу\s+запропонувати|\bне\s+маємо\b", re.I)
 # власник 14.12: клієнтка вже погодилась на обидва засоби — конкретна пропозиція із сумою
 TEXT_TWO_AGREED = ("{hello}! ✨\nПідкажіть, будь ласка, оформлюємо для вас {a} {va} ({pa} грн) і {b} {vb} ({pb} грн) — "
                    "разом {total} грн? 😊 Для відправки знадобляться ПІБ, телефон і відділення НП 🌷")
 BOTH = re.compile(r"обо[єї]|обидв|обидві|\bвсі\b|\bусі\b|\bвсе\b|комплекс", re.I)
-MGR_CLOSE = re.compile(r"звертайтес|^\s*пишіть\W*$", re.I)   # «Звертайтеся за потреби» — менеджерка ввічливо завершила
+MGR_CLOSE = re.compile(r"звертайтес|^\s*пишіть\W*$|пишіть,?\s+(якщо|як|коли|за\s+потреби)", re.I)   # «Звертайтеся за потреби» — менеджерка ввічливо завершила
 # власник 11.12: клієнтка пообіцяла надіслати фото шкіри й не надіслала — нагадуємо саме про фото
 TEXT_PHOTO = ("{hello}! 🌿\nНагадую про фото шкіри без макіяжу — коли вам буде зручно 🤍 "
               "Так я зможу точно підібрати для вас догляд 🌷")
 PHOTO_PROMISE = re.compile(r"сфотограф|(надішлю|скину|відправлю|зроблю)\s+фото|фото\s+(надішлю|скину|відправлю|зроблю|пізніше|ввечері|завтра)", re.I)
 # 14.12: відповідь на прохання менеджерки про фото — «завтра / зранку / немає світла / вдома»
+PHOTO_ASK = re.compile(r"надішліть[^.?!]{0,30}фото|фото\s+(шкір|обличч|без\s+макіяж)|потрібн\w*\s+(\w+\s+)?фото|зробіть\s+фото", re.I)
 PHOTO_LATER = re.compile(r"завтра|зранку|ввечері|пізніше|вдома|світла|сфотограф|надішлю|скину|зроблю|не\s+вийшло", re.I)
 # власник 10.12: на питання вже відповіли — ближче до покупки
 TEXT_CONSULT_P = ("{hello}! 🌿\nПідкажіть, будь ласка, чи бажаєте спробувати {product}? 😊 "
@@ -99,12 +101,25 @@ QUICK = re.compile(r"^(хочу догляд|яка вартість|скіль�
 PRICE_ONLY = re.compile(r"^(а\s+)?(яка\s+)?(ціна|цена|вартість|стоимость|скільки\s+коштує|сколько\s+стоит|прайс)\b[^?]{0,25}\??\s*$", re.I)
 NO = re.compile(r"подума|^\s*думаю\W*$|поміркую|\bзачекаю|\bпочекаю|\bне\s+треба|\bне\s+потрібн|\bні,? дякую|^\s*(ні|нет)\b|^\s*дякую\W*$|дякую за (інформацію|відповідь|консультац)"
                 r"|дорого|\bне\s+цікав|пізніше|через (тиждень|місяць|кілька)|наступного (разу|місяця)|\bпоки (що )?(ні|не)\b"
-                r"|\bне\s+визначил|відмов|\bне\s+буду\b|зарплат|порадитись|напишу (вам|пізніше|сама)|\bне\s+зараз|\bне\s+на\s+часі"
+                r"|\bне\s+визначил|відпишу|вам\s+напишу|напишу\s+(як|коли)|\bпоки\W+(що\W+)?(ні|не)\b|позже|^\s*(спасибо|благодарю)(\s+большое)?\W*$"
+                r"|сначала попробую|спочатку спробую|шука\w+\s+(саме\s+)?(цей|цю|це|той|такий)\b|придивлю|відмов|\bне\s+буду\b|зарплат|порадитись|напишу (вам|пізніше|сама)|\bне\s+зараз|\bне\s+на\s+часі"
                 r"|^\s*(зрозуміл\w*|добре|ок|гаразд)\W*дякую\W*$|^\s*(зрозуміл\w*|добре|ок|гаразд)\W+дякую\W+гарного|^\s*поки\W*(що\W*)?дякую|дякую\W+гарного\s+(дня|вечора)|дякую,? але|\bце\s+не\s+те\b|коли буде\s+(якась\s+)?акці", re.I)
+# 14.12 (симуляція 20–27.11): уже замовила / йде замовляти на сайті
+SITE = re.compile(r"(замовлення|замовила|замовлю|оформила|оформлю|заказала|заказ)\W+(\w+\W+)?(на|через)\s+(вашому\s+|ваш\s+)?сайт|перехожу\s+на\s+(ваш\s+)?сайт|на\s+сайті\s+(вже\s+)?(замовил|оформил)", re.I)
+# 14.12: переписка з брендом / постачальником (співпраця), а не з клієнткою
+B2B = re.compile(r"власниця\s+магазину|до\s+нашого\s+асортименту|співпрац|наш\s+менеджер\s+зв.яжеться|передали\s+ваш\s+контакт", re.I)
+# 14.12: менеджерка запропонувала повідомити про надходження — далі веде вона
+NOTIFY = re.compile(r"повідомити\s+(\w+\s+)?про\s+(наявн|надходж)|повідомлю\s+(\w+\s+)?(коли|про)", re.I)
+GREET = re.compile(r"^\s*(добр\w*\s+(день|дня|вечір|вечора|ранок|ранку)|вітаю|привіт|здравствуйте|добрый\s+\w+)\W*$", re.I)
+ANKETA = re.compile(r"тип\s+шкіри|уточнюючих\s+питан|що\s+(вас\s+)?турбує|проблеми\s+вас\s+турбують|підібрати\s+догляд", re.I)
+ASK_IMP = re.compile(r"^\s*(скажіть|підкажіть|напишіть|уточніть|зорієнтуйте)\b|\.\s*(скажіть|підкажіть|напишіть|уточніть)\b", re.I)
+SMALLER = re.compile(r"менш\w*|інш\w*\s+(варіант|об.?єм)|пробн", re.I)
+AVAIL = re.compile(r"(доступн\w*|найменш\w*|наразі\s+є|є\s+(лише|тільки|в\s+об.?ємі|у\s+форматі)|\bє\s+\d)", re.I)
+NO_VOL = re.compile(r"(\d+)\s*(мл|г)\.?\s+(\w+\s+){0,2}нема|нема\w*\s+(\w+\s+){0,2}(\d+)\s*(мл|г)", re.I)
 NO_LOOKBACK_H = 6   # відмову шукаємо в усіх повідомленнях клієнтки за 6 год до її останнього (власник 09.12)
 DONE = re.compile(r"оформили замовлення|замовлення оформлен|очікуйте на повідомлення про відправку|оплату отримал", re.I)
 PRICE_FU = re.compile(r"Хочете, підкажу, чи підійде")
-PAY_Q = re.compile(r"оплат|передоплат|накладн", re.I)                 # питання менеджерки про оплату
+PAY_Q = re.compile(r"оплат|передоплат|передплат|накладн", re.I)                 # питання менеджерки про оплату
 PROMISE = re.compile(r"оплач|оплат|переведу|перекажу|скину", re.I)     # «завтра оплачу» / «зроблю оплату»
 REQS = re.compile(r"IBAN|\bUA\d{10}|реквізити\s*:", re.I)              # реквізити вже надіслані
 # допродаж до оформлення — не точка зупинки (власник 10.12)
@@ -116,12 +131,12 @@ VOL = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мл|ml|г)\b", re.I)
 
 # крок за ОСТАННІМ питанням менеджерки (порядок важливий)
 STOPS = [
-    ("payment", r"реквізит|IBAN|\bUA\d{10}|скрін|оплат|переказ|накладен|передоплат"),
+    ("payment", r"реквізит|IBAN|\bUA\d{10}|скрін|оплат|переказ|накладен|передоплат|передплат"),
     ("delivery", r"ПІБ|відділенн|нова пошта|адрес|дані для відправ|номер телефону"),
     ("wait", r"3-5|3–5|під замовлення|від виробника"),
     ("order", r"рахуємо|порахувати(\s+(вам|для вас))?\s*\?|оформлюємо|оформляємо|оформити\s+(вам|для вас)"),
     ("volume", r"об['’ʼ]?єм|мініатюр|розпив|скільки мл|який варіант"),
-    ("try", r"бажаєте|спробу|оформ|замовля|берете|беремо|почнемо з"),
+    ("try", r"бажаєте|спробу|оформ|замовля|берете|беремо|почнемо з|що скажете"),
     ("anketa", r"питан|тип шкіри|вік\??|фото|анкет|розкажіть|опишіть|використову|турбує|розраховуєте"),
 ]
 STOPS = [(n, re.compile(p, re.I)) for n, p in STOPS]
@@ -263,6 +278,35 @@ def block_offer(cards: list, manager_texts: list) -> Optional[tuple]:
     return smallest_offer([last_priced(manager_texts)])
 
 
+def fix_volume(offer: Optional[tuple], block_texts: list, price_texts: list) -> Optional[tuple]:
+    """14.12: менеджерка написала «10 мл немає» / «доступні 15 та 50» / «найменший об'єм 15 мл» — беремо найменший
+    доступний об'єм із ціною з карток; немає ціни — без конкретної пропозиції (None)."""
+    banned, allowed = set(), set()
+    for t in block_texts:
+        if not t or len(t) >= 250:
+            continue
+        for m in NO_VOL.finditer(t):
+            banned.add(float(m.group(1) or m.group(6)))
+        a = AVAIL.search(t)
+        if a:
+            tail = t[a.start():]
+            for n, nxt in re.findall(r"\b(\d{1,3}(?:[.,]\d)?)\b\s*(грн|₴)?", tail):
+                if not nxt:
+                    allowed.add(float(n.replace(",", ".")))
+    if not banned and not allowed:
+        return offer
+    if offer:
+        v = float(re.match(r"[\d.,]+", offer[0]).group(0).replace(",", "."))
+        if v not in banned and (not allowed or v in allowed):
+            return offer
+    prices = {}
+    for t in price_texts:
+        for v, u, p in VOL_PRICE.findall(t or ""):
+            prices.setdefault(float(v.replace(",", ".")), (f"{v} {_unit(u)}", re.sub(r"\s", "", p)))
+    ok = sorted(v for v in prices if v not in banned and (not allowed or v in allowed))
+    return prices[ok[0]] if ok else None
+
+
 def last_priced(texts: list) -> str:
     return next((t for t in reversed(texts) if VOL_PRICE.search(t or "")), "")
 
@@ -365,6 +409,7 @@ class Verdict:
     prev_cards: list = field(default_factory=list)      # картки останньої рекомендації ДО відповіді клієнтки (14.12)
     both: bool = False                                  # клієнтка сказала «обоє / всі» (14.12)
     recent_cards: list = field(default_factory=list)    # картки за ≤15 хв до її репліки (напр. «Добрий вечір» посеред карток)
+    block_texts: list = field(default_factory=list)     # усі тексти останнього блоку менеджерки (14.12: доступні об'єми)
 
 
 def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
@@ -405,12 +450,18 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
     prev_t = (prev.get("text") or "").strip() if prev else ""
     # фото: прохання менеджерки + обіцянка клієнтки («завтра / немає світла / вдома сфотографую») — 14.12
     before = [(m.get("text") or "") for m in outs if _ts(m["createdAt"]) < lc_at][-4:]
-    photo_case = ((PHOTO_PROMISE.search(lc_text) or (any("фото" in t.lower() for t in before) and PHOTO_LATER.search(lc_text)))
-                  and any("фото" in (m.get("text") or "").lower() for m in outs)
+    photo_case = ((PHOTO_PROMISE.search(lc_text) or (any(PHOTO_ASK.search(t) for t in before) and PHOTO_LATER.search(lc_text)))
+                  and any(PHOTO_ASK.search(m.get("text") or "") for m in outs)
                   and not any(m.get("attachments") not in (None, [], "[]") or m.get("attachmentUrl")
                               for m in cl if _ts(m["createdAt"]) >= lc_at))
     recent = [(m.get("text") or "") for m in cl if lc_at - _ts(m["createdAt"]) <= timedelta(hours=NO_LOOKBACK_H)
               and m is not promise]
+    if QUICK.match(lc_text):
+        recent = [lc_text]   # 14.12: знову натиснула «Хочу Догляд!» після «Спасибо» — інтерес повернувся
+    if any(SITE.search(t) for t in recent):
+        return Verdict(False, "клієнтка замовляє на сайті", final=True)
+    if any(B2B.search(m.get("text") or "") for m in msgs):
+        return Verdict(False, "переписка з брендом / партнером", final=True)
     if not photo_case and any(NO.search(t.strip()) for t in recent):
         return Verdict(False, "клієнтка: подумаю / пізніше / ні", final=True)
     b_at = _ts(block[0]["createdAt"])
@@ -420,6 +471,8 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
     if any(_ts(m["createdAt"]) - b_at >= timedelta(hours=REMINDER_GAP_H) for m in block):
         return Verdict(False, "менеджерка вже нагадала", final=True)
     full = " | ".join(t for t in texts if t)
+    if NOTIFY.search(full):
+        return Verdict(False, "менеджерка повідомить про надходження", final=True)
     if DONE.search(full):
         return Verdict(False, "замовлення оформлено в чаті", final=True)
     if not photo_case and MGR_CLOSE.search(full) and not any(_is_q(t) for t in texts):
@@ -437,7 +490,10 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
         pc = [m for m in outs if start < _ts(m["createdAt"]) <= lc_card
               and len(m.get("text") or "") >= 80 and VOL_PRICE.search(m.get("text") or "")]
         prev_cards = [(m.get("text") or "") for m in pc]
-        recent_cards = [(m.get("text") or "") for m in pc if lc_at - _ts(m["createdAt"]) <= timedelta(minutes=15)]
+        # власник 14.12: старі картки беремо лише з тієї ж «пачки» — клієнтка привіталась посеред карток
+        # (≤15 хв) або написала посеред пачки карток (≤60 с після картки)
+        win = timedelta(minutes=15) if GREET.match(lc_text) else timedelta(seconds=60)
+        recent_cards = [(m.get("text") or "") for m in pc if lc_at - _ts(m["createdAt"]) <= win]
         both = any(BOTH.search(m.get("text") or "") for m in cl if _ts(m["createdAt"]) > lc_card)
     product_texts, chosen, question_ctx, calc = [], None, [], False
     if promise:
@@ -476,8 +532,14 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
             stop = "question"   # менеджерка щось спитала, а клієнтка не відповіла — нагадуємо про питання
             question_ctx = [lc_text] + reply
         calc = stop == "order" and bool(CALC_Q.search(lastq))
-        if stop not in SKIP_STOPS and stop != "question" and not any(PRICE_SENT.search(t) for t in out_texts):
-            if _is_q(lastq):
+        if stop == "consult" and not any(_is_q(t) for t in reply) and reply and ASK_IMP.search(reply[-1]):
+            stop = "question"   # «Скажіть, яка саме сироватка вас цікавить» — теж питання (14.12)
+            question_ctx = [lc_text] + reply
+        if (stop not in SKIP_STOPS and stop not in ("question", "try", "volume", "order")
+                and not any(PRICE_SENT.search(t) for t in out_texts)):
+            if not any(ANKETA.search(t) for t in out_texts):
+                pass   # 14.12: анкету не починали (питали про конкретний товар) — лишаємо консультацію
+            elif _is_q(lastq):
                 stop = "question"   # 14.12: проблему вже назвала — повторюємо питання менеджерки, а не «що турбує»
                 question_ctx = [lc_text] + reply
             else:
@@ -485,7 +547,7 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
     v = Verdict(False, "", stop=stop, client_last=lc_at, block_at=b_at, last_client_text=lc_text,
                 manager_texts=out_texts, product_texts=product_texts, chosen=chosen,
                 cards=[t for t in texts if VOL_PRICE.search(t)], question_ctx=question_ctx, calc=calc,
-                prev_cards=prev_cards, recent_cards=recent_cards, both=both,
+                prev_cards=prev_cards, recent_cards=recent_cards, both=both, block_texts=texts,
                 set_ctx=([prev_t] if prev and lc_at - _ts(prev["createdAt"]) <= timedelta(hours=12) else []) + texts)
     if stop in SKIP_STOPS:
         v.reason, v.final = SKIP_STOPS[stop], True
@@ -622,6 +684,8 @@ async def compose(v: Verdict, now: datetime) -> tuple:
     big = [c for c in cards if len(c) >= 80]
     if v.stop in ("volume", "try") and len(big) >= 3:
         kit = set_offer(cards, v.set_ctx)   # 3+ картки — лише набір; дві перші картки НЕ беремо (14.12, Тетяна)
+    if v.stop in ("volume", "try") and len(big) == 2 and SMALLER.search(v.last_client_text or ""):
+        cards = big = [big[-1]]     # 14.12: просила менший / інший варіант — пропонуємо лише альтернативу
     if v.stop in ("volume", "try") and len(big) == 2:
         two = []
         for card in big:
@@ -629,11 +693,14 @@ async def compose(v: Verdict, now: datetime) -> tuple:
             if name and small:
                 two.append((name, small[0], small[1]))
         two = two if len(two) == 2 else None
+        if two and two[0][0].lower() == two[1][0].lower():
+            cards = big = [big[-1]]; two = None   # та сама картка двічі (клієнтка переслала) — 14.12
     if v.stop in ("volume", "try") and not two and not kit and len(big) <= 1:
         product = await extract_product(big or (v.manager_texts[-6:] if v.cards else v.manager_texts))
         offer = block_offer(cards, v.manager_texts)
         if not offer and v.cards and not block_big:   # коротка ціна в блоці («120 г - 680 грн») — це і є пропозиція (14.12)
             offer = smallest_any(v.cards[-1])
+        offer = fix_volume(offer, v.block_texts, cards + v.manager_texts[-8:])
     elif v.stop == "consult":
         product = await extract_product(v.manager_texts, "acc")
     elif v.stop in ("agreed", "pay_promised") and v.chosen:
