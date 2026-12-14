@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -52,6 +53,9 @@ MAIN_DIR = os.path.expanduser("~/Documents/ШІ/morning_tools/ads_main")
 OLD_TAB = "Дохід на заявку"
 
 norm = lambda s: re.sub(r"\s+", " ", s or "").strip().lower()
+# Meta дописує до назви в чаті «_Group_1», «_Video» (динамічні креативи) — в Ads Manager їх немає.
+SUFFIX_RE = re.compile(r"(?:_group_\d+|_video)+$")
+ad_key = lambda s: SUFFIX_RE.sub("", norm(s)).strip()
 ID_RE = re.compile(r"\b(1202\d{14})\b")
 
 
@@ -98,7 +102,7 @@ def main_csv(w: int, d_end: date):
         sp, ch, clk = f("Потраченная сумма (UAH)"), f("Начата переписка"), f("Клики по ссылке")
         if clk > 200 and ch < clk / 20:  # реклама на кліки / відвідування профілю
             continue
-        o = out.setdefault(norm(nm), [0.0, False])
+        o = out.setdefault(ad_key(nm), [0.0, False])
         o[0] += sp
         o[1] |= (x.get("Показ рекламы") == "active")
     return out
@@ -205,14 +209,21 @@ def build_instagram(rows, d_end, ads, active_ids, mains, mp):
         for x in ads[w]:
             if x.get("optimization_goal") not in MSG_GOALS:
                 continue
-            o = new[w].setdefault(norm(x["ad_name"]), [0.0, set()])
+            o = new[w].setdefault(ad_key(x["ad_name"]), [0.0, set()])
             o[0] += float(x["spend"])
             o[1].add(x["ad_id"])
+    # кілька рядків можуть вести на одне оголошення («X» і «X_Group_1») → дохід сумуємо
+    rv_key = {}
+    for r in rows[1:]:
+        if r and str(r[0]).strip():
+            acc = rv_key.setdefault(ad_key(r[0]), {w: 0.0 for w in WINDOWS})
+            for w in WINDOWS:
+                acc[w] += revenue(r, d_end, w)
     out = {}
     for i, r in enumerate(rows[1:], start=2):
         if not r or not str(r[0]).strip():
             continue
-        k = norm(r[0])
+        k = ad_key(r[0])
         if k in new[30]:
             acct = "Skin One new"
             sp = {w: new[w].get(k, [0.0])[0] for w in WINDOWS}
@@ -223,7 +234,7 @@ def build_instagram(rows, d_end, ads, active_ids, mains, mp):
             status = "активне" if mains[30][k][1] else "вимкнене"
         else:
             continue
-        rv = {w: revenue(r, d_end, w) for w in WINDOWS}
+        rv = rv_key[k]
         out[i] = [acct, status, signal("ig", sp[7], rv[7], sp[30], rv[30], mp),
                   fmt_roas(rv[7], sp[7], mp[("ig", 7)]), fmt_roas(rv[30], sp[30], mp[("ig", 30)])]
     return out
@@ -280,7 +291,16 @@ def write(svc, tab, rows, data, note):
 
 def main(d_end: date):
     svc = _get_service()
-    ads = {w: meta_ads(d_end - timedelta(w - 1), d_end) for w in WINDOWS}
+    ads = {}
+    for w in WINDOWS:
+        for attempt in range(4):  # 14.12: о 06:07 Meta віддала порожні дані без помилки
+            ads[w] = meta_ads(d_end - timedelta(w - 1), d_end)
+            if ads[w]:
+                break
+            print(f"[ad_chat_value] Meta: порожні дані Skin One new за {w} дн., спроба {attempt + 1}/4")
+            time.sleep(90)
+        if not ads[w]:  # не затираємо B..F напівданими — лишаються вчорашні значення
+            raise RuntimeError(f"Meta API повернув порожні дані Skin One new за {w} дн. — окупність не оновлено")
     active_ids = meta_active_ids()
     mains = {w: main_csv(w, d_end) for w in WINDOWS}
     try:
