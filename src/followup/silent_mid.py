@@ -534,6 +534,18 @@ def logged(table: str, chat_ids: list) -> set:
     return out
 
 
+def followup_sent(chat_ids: list) -> dict:
+    """{chat_id: час відправки} — чати, куди дотиск «спитала ціну й замовкла» реально надіслано (група A)."""
+    out = {}
+    for i in range(0, len(chat_ids), 200):
+        res = (_db().table("followup_log").select("chat_id,grp,sent_at,sent_ok")
+               .in_("chat_id", chat_ids[i:i + 200]).execute())
+        for r in res.data or []:
+            if r.get("grp") == "A" and r.get("sent_ok") and r.get("sent_at"):
+                out[r["chat_id"]] = _ts(r["sent_at"])
+    return out
+
+
 def log_row(row: dict):
     _db().table("silent_mid_log").upsert(row, on_conflict="chat_id").execute()
 
@@ -587,7 +599,10 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
                  and c.get("lastMessageCreatedAt")
                  and timedelta(hours=MIN_SILENCE_H) <= now - _ts(c["lastMessageCreatedAt"]) <= timedelta(hours=WINDOW_H)]
         ids = [c["id"] for c in chats]
-        done = logged("silent_mid_log", ids) | logged("followup_log", ids)
+        # чати дотиску «спитала ціну й замовкла»: беремо лише ті, де бот написав (A) і клієнтка потім
+        # відповіла, а далі знову замовкла (власник 14.12) — решта лишається за followup
+        fu_sent = followup_sent(ids)
+        done = logged("silent_mid_log", ids) | (logged("followup_log", ids) - set(fu_sent))
         chats = [c for c in chats if c["id"] not in done]
         with_order: set = set()
         if chats:
@@ -605,6 +620,8 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
                 continue
             await asyncio.sleep(0.3)
             v = classify(msgs, c.get("userId"), c["id"] in with_order, now)
+            if c["id"] in fu_sent and v.ok and not (v.client_last and v.client_last > fu_sent[c["id"]]):
+                v = Verdict(False, "дотиск після ціни без відповіді клієнтки")
             stats["reasons"][v.reason] = stats["reasons"].get(v.reason, 0) + 1
             base = {"chat_id": c["id"], "mode": m, "manager": c.get("assignedManagerName"),
                     "client_name": c.get("userName"), "stop": v.stop, "reason": v.reason,
