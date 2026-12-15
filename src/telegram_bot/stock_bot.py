@@ -75,6 +75,7 @@ import httpx as _httpx
 from aiogram import F
 
 _rlog = _logging.getLogger("receipts")
+_seen_chats = set()
 _rlock = _asyncio.Lock()  # по одному документу: інакше два рахунки підряд займуть той самий вільний рядок
 try:
     from zoneinfo import ZoneInfo as _ZI
@@ -97,14 +98,18 @@ async def _ingest(data: bytes, filename: str, msg_dt: str, url: str = None):
     try:
         async with _rlock:
             res = await _asyncio.to_thread(ingest, data, filename, msg_dt, url)
-        _rlog.info("receipts: %s %s", filename, res)
+        print(f"[receipts] {filename}: {res}", flush=True)  # INFO у проєкті не виводиться
     except Exception as e:  # noqa — у групу нічого не пишемо
         _rlog.exception("receipts: failed %s: %s", filename, e)
 
 
 @stock_dp.message(F.chat.type.in_({"group", "supergroup"}))
 async def on_group_message(message: Message):
-    if not _receipts_chat(message):
+    ok = _receipts_chat(message)
+    if message.chat.id not in _seen_chats:  # один раз після старту: видно, що бот чує групу
+        _seen_chats.add(message.chat.id)
+        print(f"[receipts] бачу групу {message.chat.id}, читаю рахунки: {'так' if ok else 'ні'}", flush=True)
+    if not ok:
         return
     from src.purchasing.receipts import URL_RE
     msg_dt = message.date.astimezone(_KYIV).strftime("%Y-%m-%d %H:%M:%S")
