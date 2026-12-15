@@ -36,5 +36,5 @@ def test_plan_receipts_decant_pack_and_dedupe():
     assert set(by) == {"U-5", "U-5-50"}
     assert (by["U-5"]["qty"], by["U-5"]["vol"]) == (2, 250)
     assert (by["U-5-50"]["qty"], by["U-5-50"]["vol"]) == (2, "")
-    assert by["U-5"]["date"] == "13.12.2026"  # дата рахунку + 1 день
+    assert by["U-5"]["date"] == "14.12.2026"  # дата рахунку + 2 дні
     assert plan_receipts(j, mapping, {o["key"] for o in out}, units) == []

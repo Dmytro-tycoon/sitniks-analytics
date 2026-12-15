@@ -2,7 +2,8 @@
 
 Таблиця «Закуп товару», вкладка «Закуп ТОП-50» (рядки 2–51):
   K — залишок на інвентаризації, L — дата інвентаризації (вписує закупівельниця);
-  скрипт пише M «надійшло», N «продано», O «повернення», Q «в резерві», P = K + M − N + O (формула в таблиці).
+  скрипт пише M «надійшло», N «продано», O «повернення», Q «в резерві», Y «в дорозі» (дата надходження ще не настала;
+  «Замовити» її враховує, щоб не замовити двічі), P = K + M − N + O (формула в таблиці).
 
 Правила:
   • Інвентаризацію рахують ПІСЛЯ відправок дня → продажі й надходження списуються/додаються з НАСТУПНОГО дня.
@@ -189,15 +190,25 @@ async def np_dates(ttns_phones):
     return out
 
 
+def split_receipts(receipts, inv_dt, now):
+    """Надходження після дня інвентаризації → {код: (вже прийшло, в дорозі)}. В дорозі = дата надходження пізніше сьогодні."""
+    today_end = datetime(now.year, now.month, now.day, tzinfo=KYIV) + timedelta(days=1)
+    out = {}
+    for rc in receipts:
+        d = inv_dt.get(rc["code"])
+        if d and rc["day_end"] > d:
+            got, way = out.get(rc["code"], (0.0, 0.0))
+            out[rc["code"]] = (got, way + rc["qty"]) if rc["day_end"] > today_end else (got + rc["qty"], way)
+    return out
+
+
 async def compute(rows, receipts, now=None):
     now = now or datetime.now(KYIV)
     active = [r for r in rows if r["inv"] not in ("", None) and r["inv_dt"]]
-    res = {r["code"]: {"in": 0.0, "sold": 0.0, "ret": 0.0, "res": 0.0} for r in rows}
+    res = {r["code"]: {"in": 0.0, "way": 0.0, "sold": 0.0, "ret": 0.0, "res": 0.0} for r in rows}
     inv_dt = {r["code"]: r["inv_dt"] for r in active}
-    for rc in receipts:  # надходження після дня інвентаризації
-        d = inv_dt.get(rc["code"])
-        if d and rc["day_end"] > d:
-            res[rc["code"]]["in"] += rc["qty"]
+    for code, (got, way) in split_receipts(receipts, inv_dt, now).items():
+        res[code]["in"], res[code]["way"] = got, way
     imap = ItemMap(rows)
     since = min(inv_dt.values()) if inv_dt else now
     sc = SitniksClient()
@@ -268,6 +279,7 @@ def write(svc, rows, res, now, stats):
         data.append({"range": f"'{TOP}'!M{r['row']}:O{r['row']}",
                      "values": [[round(x["in"]), round(x["sold"]), round(x["ret"])] if has else ["", "", ""]]})
         data.append({"range": f"'{TOP}'!Q{r['row']}", "values": [[round(x["res"]) if has else ""]]})
+        data.append({"range": f"'{TOP}'!Y{r['row']}", "values": [[round(x["way"]) if has else ""]]})
     data.append({"range": f"'{TOP}'!P1", "values": [[f"ЗАЛИШОК ЗАРАЗ (авто) · оновлено {now:%d.%m %H:%M}"]]})
     svc.values().batchUpdate(spreadsheetId=SPREADSHEET_ID,
                              body={"valueInputOption": "RAW", "data": data}).execute()

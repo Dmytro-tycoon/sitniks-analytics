@@ -30,3 +30,12 @@ def test_item_map_pack_decant_unknown():
     assert m.resolve("S4-28", "КРЕМ Об'єм - 20, Бренд - S4Derma") == ("S4-27", 20.0)
     assert m.resolve("U-5-15", "Крем, 15 мл") is None                     # невідомий об'єм — не вгадуємо
     assert "U-5-15" in m.unknown
+
+
+def test_split_receipts_in_transit():
+    from datetime import datetime
+    from src.purchasing.stock_auto import KYIV, serial_to_dt, split_receipts
+    inv = {"A": serial_to_dt("15.12.2026")}
+    rc = [{"code": "A", "qty": q, "day_end": serial_to_dt(d)} for q, d in
+          ((1, "15.12.2026"), (2, "16.12.2026"), (4, "17.12.2026"), (8, "18.12.2026"))]
+    assert split_receipts(rc, inv, datetime(2026, 12, 17, 4, 40, tzinfo=KYIV)) == {"A": (6.0, 8.0)}
