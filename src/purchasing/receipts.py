@@ -9,7 +9,7 @@
     Рядки зі статусом «так» — у роботі; «перевірити» / «ні» — ні. Нові артикули бот дописує сам (статус «новий»).
   • «Надходження» — бот дописує рядки для позицій з відповідністю «так»; ключ у колонці J (без дублів).
     Дата = дата рахунку + 1 день (товар приходить наступного дня); закупівельниця може виправити.
-  Smart4Derma і Hubislab (без позицій у чаті) — вручну.
+  Smart4Derma: пакування — з таблиці «Оригінали» (originals.py), розпив — вручну. Hubislab — вручну.
 
 sync() перечитує журнал і дописує в «Надходження» те, чого ще нема (напр. після підтвердження нового артикула).
 Запуск вручну: PYTHONPATH=. python -m src.purchasing.receipts sync [--dry]
@@ -176,7 +176,7 @@ def plan_receipts(journal, mapping, existing_keys, units):
             q, vol = qty * (m["mult"] or 1), ""
         dd = str(ddate)[:10]
         out.append({"date": _receipt_date(dd), "code": m["code"], "qty": q, "vol": vol, "supplier": group, "key": key,
-                    "comment": f"авто: {kind or 'док.'} № {number or '—'} від {dd[8:10]}.{dd[5:7]} · {art}"})
+                    "comment": f"авто: {kind or 'док.'}{f' № {number}' if number else ''} від {dd[8:10]}.{dd[5:7]} · {art}"})
     return out
 
 
