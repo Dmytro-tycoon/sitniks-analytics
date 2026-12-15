@@ -20,6 +20,7 @@
 import asyncio
 import base64
 import json
+import math
 import os
 import re
 import sys
@@ -202,6 +203,31 @@ def split_receipts(receipts, inv_dt, now):
     return out
 
 
+# та сама банка продається клієнтці цілою (шт) і йде на розпив (мл): {код розпиву: (код пакування, мл у банці)}
+SHARED_JARS = {"U-5": ("U-5-100", 100), "U-29": ("U-29-70", 70)}
+
+
+def open_jars(start_ml, events, vol, jars, jars_from):
+    """Розпив списується з відкритої банки; закінчилась — відкривається наступна ціла.
+
+    events = [(дата, ±мл)] після інвентаризації розпиву; jars — скільки цілих банок можна відкрити;
+    jars_from — дата інвентаризації цілих (відкриті раніше вже не пораховані серед цілих).
+    → (відкрито всього, з них зняти з цілих за інвентаризацією).
+    """
+    rem, opened, taken = float(start_ml), 0, 0
+    for d, delta in sorted(events, key=lambda e: e[0]):
+        rem += delta
+        if rem >= -0.01:
+            continue
+        need = math.ceil((-rem - 0.01) / vol)
+        if d > jars_from:
+            need = min(need, max(0, int(jars) - taken))
+            taken += need
+        opened += need
+        rem += need * vol
+    return opened, taken
+
+
 async def compute(rows, receipts, now=None):
     now = now or datetime.now(KYIV)
     active = [r for r in rows if r["inv"] not in ("", None) and r["inv_dt"]]
@@ -244,6 +270,7 @@ async def compute(rows, receipts, now=None):
             ttn_phone[ttn] = phone[-12:] if phone.startswith("380") else ("38" + phone[-10:] if phone else "")
         parsed.append((st, ttn, iso_dt(o.get("completedAt")), lines, iso_dt(o.get("createdAt"))))
     track = await np_dates(ttn_phone) if ttn_phone else {}
+    events = defaultdict(list)  # розпив зі спільних банок: (дата, ±мл)
     fresh = now - timedelta(days=RESERVE_DAYS)
     for st, ttn, done_at, lines, created_at in parsed:
         if ttn:
@@ -266,6 +293,18 @@ async def compute(rows, receipts, now=None):
                 res[code_]["sold"] += qty
                 if returned:
                     res[code_]["ret"] += qty
+                elif code_ in SHARED_JARS:
+                    events[code_].append((shipped, -qty))
+    inv = {r["code"]: r["inv"] for r in active}
+    today_end = datetime(now.year, now.month, now.day, tzinfo=KYIV) + timedelta(days=1)
+    for dec, (pack, vol) in SHARED_JARS.items():
+        if not all(isinstance(inv.get(c), (int, float)) for c in (dec, pack)):  # потрібні обидві інвентаризації
+            continue
+        ev = events[dec] + [(rc["day_end"], rc["qty"]) for rc in receipts
+                            if rc["code"] == dec and inv_dt[dec] < rc["day_end"] <= today_end]
+        p = res[pack]
+        opened, taken = open_jars(inv[dec], ev, vol, inv[pack] + p["in"] - p["sold"] + p["ret"], inv_dt[pack])
+        res[dec]["open"], p["open"] = opened * vol, -taken
     if imap.unknown:
         print("[stock_auto] невідомі SKU (не враховано):", dict(imap.unknown), flush=True)
     return res, active, len(orders), len(ttn_phone), sum(1 for t in ttn_phone if t not in track)
@@ -273,6 +312,7 @@ async def compute(rows, receipts, now=None):
 
 def write(svc, rows, res, now, stats):
     data = []
+    shared = set(SHARED_JARS) | {p for p, _ in SHARED_JARS.values()}
     for r in rows:
         x = res[r["code"]]
         has = r["inv"] not in ("", None) and r["inv_dt"]
@@ -280,6 +320,8 @@ def write(svc, rows, res, now, stats):
                      "values": [[round(x["in"]), round(x["sold"]), round(x["ret"])] if has else ["", "", ""]]})
         data.append({"range": f"'{TOP}'!Q{r['row']}", "values": [[round(x["res"]) if has else ""]]})
         data.append({"range": f"'{TOP}'!Y{r['row']}", "values": [[round(x["way"]) if has else ""]]})
+        if r["code"] in shared:
+            data.append({"range": f"'{TOP}'!AA{r['row']}", "values": [[x.get("open", "") if has else ""]]})
     data.append({"range": f"'{TOP}'!P1", "values": [[f"ЗАЛИШОК ЗАРАЗ (авто) · оновлено {now:%d.%m %H:%M}"]]})
     svc.values().batchUpdate(spreadsheetId=SPREADSHEET_ID,
                              body={"valueInputOption": "RAW", "data": data}).execute()

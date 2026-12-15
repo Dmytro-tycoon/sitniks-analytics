@@ -39,3 +39,21 @@ def test_split_receipts_in_transit():
     rc = [{"code": "A", "qty": q, "day_end": serial_to_dt(d)} for q, d in
           ((1, "15.12.2026"), (2, "16.12.2026"), (4, "17.12.2026"), (8, "18.12.2026"))]
     assert split_receipts(rc, inv, datetime(2026, 12, 17, 4, 40, tzinfo=KYIV)) == {"A": (6.0, 8.0)}
+
+
+def test_open_jars():
+    from datetime import datetime, timedelta
+    from src.purchasing.stock_auto import open_jars
+    d = datetime(2026, 12, 15)
+    day = lambda n: d + timedelta(days=n)  # noqa: E731
+    # приклад власника: 5 банок по 100 мл, розпив 160 мл → 3 цілі + 40 мл у відкритій
+    assert open_jars(0, [(day(1), -100), (day(2), -60)], 100, 5, d) == (2, 2)
+    # спершу йде відкрита банка
+    assert open_jars(50, [(day(1), -50)], 100, 5, d) == (0, 0)
+    assert open_jars(50, [(day(1), -60)], 100, 5, d) == (1, 1)
+    # пізніше надходження великої банки не «закриває» вже відкриту
+    assert open_jars(0, [(day(1), -20), (day(3), 250)], 100, 5, d) == (1, 1)
+    # цілих немає — не вигадуємо
+    assert open_jars(0, [(day(1), -20)], 100, 0, d) == (0, 0)
+    # цілі перераховані пізніше: відкрита раніше банка вдруге не списується
+    assert open_jars(0, [(day(1), -20)], 100, 5, day(2)) == (1, 0)
