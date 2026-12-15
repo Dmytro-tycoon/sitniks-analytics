@@ -287,12 +287,6 @@ def write(svc, rows, res, now, stats):
 
 async def run(dry=False):
     svc = build("sheets", "v4", credentials=_creds(), cache_discovery=False).spreadsheets()
-    if not dry:  # пакування Smart4Derma з «Оригіналів» → журнал
-        try:
-            from src.purchasing.originals import collect as originals_collect
-            print(f"[stock_auto] Smart4Derma з «Оригіналів»: +{len(originals_collect(svc, now=None))}", flush=True)
-        except Exception as e:  # noqa
-            print(f"[stock_auto] «Оригінали»: помилка {type(e).__name__}: {e}", flush=True)
     if not dry:  # спершу дописати надходження з журналу рахунків (нові підтверджені артикули)
         try:
             from src.purchasing.receipts import sync as receipts_sync

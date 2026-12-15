@@ -131,3 +131,16 @@ async def on_group_message(message: Message):
         buf = _io.BytesIO()
         await message.bot.download(doc, destination=buf)
         await _ingest(buf.getvalue(), doc.file_name, msg_dt)
+    # скрін замовлення Smart4Derma (фото або зображення файлом) — лише з підписом «Smart4derma»
+    img = message.photo[-1] if message.photo else (doc if doc and (doc.mime_type or "").startswith("image/") else None)
+    if img and (img.file_size or 0) < 5_000_000:
+        from src.purchasing.s4d_order import ingest_order, is_order_caption
+        if is_order_caption(text):
+            try:
+                buf = _io.BytesIO()
+                await message.bot.download(img, destination=buf)
+                async with _rlock:
+                    res = await _asyncio.to_thread(ingest_order, buf.getvalue(), message.message_id, msg_dt)
+                print(f"[receipts] скрін Smart4Derma {message.message_id}: {res}", flush=True)
+            except Exception as e:  # noqa — у групу нічого не пишемо
+                _rlog.exception("receipts: failed screenshot %s: %s", message.message_id, e)
