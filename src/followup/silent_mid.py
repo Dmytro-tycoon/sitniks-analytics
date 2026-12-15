@@ -410,6 +410,7 @@ class Verdict:
     prev_cards: list = field(default_factory=list)      # картки останньої рекомендації ДО відповіді клієнтки (14.12)
     both: bool = False                                  # клієнтка сказала «обоє / всі» (14.12)
     recent_cards: list = field(default_factory=list)    # картки за ≤15 хв до її репліки (напр. «Добрий вечір» посеред карток)
+    dialog: list = field(default_factory=list)          # останні репліки чату [(«К»/«М», текст)] — контекст (15.12)
     block_texts: list = field(default_factory=list)     # усі тексти останнього блоку менеджерки (14.12: доступні об'єми)
 
 
@@ -549,6 +550,8 @@ def classify(msgs: list, uid, has_order: bool, now: datetime) -> Verdict:
                 manager_texts=out_texts, product_texts=product_texts, chosen=chosen,
                 cards=[t for t in texts if VOL_PRICE.search(t)], question_ctx=question_ctx, calc=calc,
                 prev_cards=prev_cards, recent_cards=recent_cards, both=both, block_texts=texts,
+                dialog=[("К" if _is_client(m, uid) else "М", (m.get("text") or "").strip())
+                        for m in msgs if (m.get("text") or "").strip()][-30:],
                 set_ctx=([prev_t] if prev and lc_at - _ts(prev["createdAt"]) <= timedelta(hours=12) else []) + texts)
     if stop in SKIP_STOPS:
         v.reason, v.final = SKIP_STOPS[stop], True
@@ -598,19 +601,22 @@ async def _ask_json(system: str, text: str) -> Optional[dict]:
 
 
 _Q_PROMPT = ("Менеджерка магазину косметики в Instagram поставила клієнтці питання, клієнтка не відповіла. "
-             "Нижче остання репліка клієнтки (КЛІЄНТКА) і повідомлення менеджерки після неї (МЕНЕДЖЕРКА). "
+             "Нижче кінець переписки: репліки клієнтки (КЛІЄНТКА) і менеджерки (МЕНЕДЖЕРКА). "
              "Перепиши ОСТАННЄ питання менеджерки так, щоб воно продовжувало фразу «Підкажіть, будь ласка, …»: "
              "з малої літери, без привітання і без слова «підкажіть», від імені менеджерки (жіночий рід), "
-             "зрозуміле без контексту (додай, про що мова, якщо питання коротке на кшталт «Підходить Вам?»), "
+             "зрозуміле без контексту: якщо питання коротке або має «це», «зараз є?», «підходить?» — назви прямо, про що мова, "
+             "з попередніх реплік (напр. «Лущення немає?» – «Час від часу» – «Зараз є?» → «чи є у вас зараз лущення?»), "
              "до 110 символів, закінчується знаком «?». Зміст не змінюй і нічого не додавай. "
              'Поверни тільки JSON {"question": "..."} або {"question": null}, якщо питання немає.')
 
 
-async def rephrase_question(ctx: list) -> Optional[str]:
+async def rephrase_question(ctx: list, dialog: Optional[list] = None) -> Optional[str]:
     """«Зможете уточнити, які саме засоби викликають таку реакцію?» → «які саме засоби викликають у вас таку реакцію?»"""
     if not ctx:
         return None
     text = f"КЛІЄНТКА: {ctx[0]}\n" + "\n".join(f"МЕНЕДЖЕРКА: {t}" for t in ctx[1:] if t.strip())
+    if dialog:   # 15.12: «Зараз є?» — про що мова, видно лише з попередніх реплік
+        text = "\n".join(f"{'КЛІЄНТКА' if w == 'К' else 'МЕНЕДЖЕРКА'}: {t[:400]}" for w, t in dialog[-10:])
     try:
         q = ((await _ask_json(_Q_PROMPT, text[-3000:])) or {}).get("question")
     except Exception as e:  # noqa: BLE001
@@ -622,6 +628,40 @@ async def rephrase_question(ctx: list) -> Optional[str]:
     if not (5 <= len(q) <= 120) or not q.endswith("?"):
         return None
     return q[0].lower() + q[1:]
+
+
+_TOPIC_PROMPT = (
+    "Нижче кінець переписки магазину косметики: К — клієнтка, М — менеджерка. Повідомлення менеджерки з цінами мають номер [n]. "
+    "Визнач, який засіб менеджерка пропонувала ОСТАННІМ (її останнє питання «Спробуєте?», «Бажаєте?» тощо). "
+    "ОСТАННЯ КАРТКА — це повідомлення [{last}]. Якщо мова й далі про засіб(и) з цієї картки або з пачки карток поруч з нею, "
+    'чи це незрозуміло — поверни {{"changed": false}}. Якщо остання пропозиція — ІНШИЙ засіб (напр. після картки обговорили '
+    'інший бренд і менеджерка спитала «Спробуєте нічний?»), поверни {{"changed": true, "product": "<коротка назва з брендом, '
+    '2–5 слів, у родовому відмінку, щоб читалось «питання щодо …»>", "n": <номер повідомлення з ціною саме цього засобу або null>, '
+    '"only": <true, якщо в тому повідомленні ціни лише цього засобу>}}. Не вигадуй. Поверни тільки JSON.')
+
+
+async def switched_offer(dialog: list) -> Optional[tuple]:
+    """15.12: після картки розмова перейшла на інший засіб → (назва, (об'єм, ціна) | None); None — мова про ту саму картку."""
+    lines, priced = [], {}
+    for w, t in dialog:
+        tag = ""
+        if w == "М" and VOL_PRICE.search(t):
+            priced[len(priced) + 1] = t
+            tag = f" [{len(priced)}]"
+        lines.append(f"{w}{tag}: {t[:700]}")
+    last = max((n for n, t in priced.items() if len(t) >= 80), default=None)
+    if not last:
+        return None
+    try:
+        a = await _ask_json(_TOPIC_PROMPT.format(last=last), "\n".join(lines)[-9000:]) or {}
+    except Exception as e:  # noqa: BLE001
+        print(f"[silent_mid] topic check failed: {e}")
+        return None
+    name = a.get("product")
+    if a.get("changed") is not True or not isinstance(name, str) or not (2 <= len(name) <= 60) or "\n" in name:
+        return None
+    card = priced.get(a.get("n")) if a.get("only") is True else None
+    return name.strip().strip("\"' "), (smallest_offer([card]) if card else None)   # один об'єм — без ціни (TEXT_SINGLE)
 
 
 async def extract_product(manager_texts: list, case: str = "gen") -> Optional[str]:
@@ -682,6 +722,11 @@ async def compose(v: Verdict, now: datetime) -> tuple:
         cards = v.cards                           # у блоці лише короткі ціни («120 г - 680 грн») — старі картки не беремо
     else:
         cards = v.prev_cards
+    if v.stop in ("volume", "try") and not v.cards and v.prev_cards:
+        sw = await switched_offer(v.dialog)
+        if sw:
+            text, variant = render(v.stop, now, sw[0], fix_volume(sw[1], v.block_texts, []))
+            return sw[0], text, variant
     big = [c for c in cards if len(c) >= 80]
     if v.stop in ("volume", "try") and len(big) >= 3:
         kit = set_offer(cards, v.set_ctx)   # 3+ картки — лише набір; дві перші картки НЕ беремо (14.12, Тетяна)
@@ -707,7 +752,7 @@ async def compose(v: Verdict, now: datetime) -> tuple:
     elif v.stop in ("agreed", "pay_promised") and v.chosen:
         product = await extract_product(v.product_texts, "acc" if v.stop == "agreed" else "nom")
     elif v.stop == "question":
-        q = await rephrase_question(v.question_ctx)
+        q = await rephrase_question(v.question_ctx, v.dialog)
         if v.chosen:
             product = await extract_product(v.product_texts, "nom")
     text, variant = render(v.stop, now, product, offer, v.chosen, two, q, v.calc, kit, v.both)
