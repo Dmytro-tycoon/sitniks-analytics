@@ -18,7 +18,7 @@ ORDER = ("U-12 U-12-30 U-5 U-5-50 U-5-100 U-23 U-23-15 U-65-50 U-6 U-29 U-29-70 
          "AG-1 AG-1-50OP S4-27 S-11-50 S4-41 S4-38 S4-55 S4-34 S4-16 S4-90 S-34-30 S-15 S-1-250 S-23-250 "
          "S4-20 S-17-250 S-2-250 HUB-1 HUB-2 R-1").split()
 FRACTIONS = [("¼", .25), ("½", .5), ("¾", .75), ("майже повна", .9)]
-# клієнтське пакування того ж засобу під іншим кодом: рахується окремою позицією, у розпив не пропонуємо
+# клієнтське пакування того ж засобу під іншим кодом: рахується окремою позицією → підказка «не порахуйте двічі»
 PACK_VOLS = {"S4-27": 50, "S4-90": 30, "U-26": 150, "U-20": 120}
 PACK_OF = {pack: (dec, vol) for dec, (pack, vol) in SHARED_JARS.items()}
 
@@ -54,12 +54,8 @@ def load_items(svc):
         if vol and vol not in vols:
             vols.insert(0, vol)
         own_row = [x for x in vols if f"{code}-{x}" in packs or x == PACK_VOLS.get(code)]  # є окремим рядком
-        vols = [x for x in vols if x not in own_row]
-        only_shared = decant and code in SHARED_JARS and not vols
-        if only_shared:
-            vol = SHARED_JARS[code][1]
-        elif vols and vol not in vols:
-            vol = max(vols)
+        vols.sort(reverse=True)
+        only_shared = decant and code in SHARED_JARS and vols == [SHARED_JARS[code][1]]
         items.append({"row": i, "code": code, "name": str(r[3]).strip(), "decant": decant, "unit": str(r[4]).strip(),
                       "max": num(r[7]) or 0, "vol": vol, "vols": vols, "only_shared": only_shared, "own_row": own_row,
                       "prev": [r[10], r[11]], "calc": num(r[15]) if r[15] != "" else None})
@@ -73,6 +69,8 @@ class Walk:
 
     def __init__(self, items, session, day, test=False, done=()):
         self.items, self.session, self.day, self.test = items, session, day, test
+        extra = {"S4-27": "S-11-50", "S4-90": "S-34-30", "U-26": "S-26-150", "U-20": "U-20-150"}
+        self.own_packs = {extra.get(x["code"]) or f"{x['code']}-{v}" for x in items if x["decant"] for v in x["own_row"]}
         self.done = dict(done)  # код → запис | None (пропущено)
         self.i = next((n for n, x in enumerate(items) if x["code"] not in self.done), len(items))
         self._reset()
@@ -117,8 +115,6 @@ class Walk:
         """Число для поточного кроку → готовий запис, "ask" (наступний крок) або "bad"."""
         it = self.item
         if self.step == "vol":
-            if n in it["own_row"]:
-                return "own"
             if not 5 <= n <= 5000:
                 return "bad"
             self.choose_vol(n)

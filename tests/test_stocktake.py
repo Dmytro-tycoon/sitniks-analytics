@@ -33,7 +33,6 @@ def test_other_volume_and_confirm():
     w = st.Walk([_it("A", own=[15]), _it("B", decant=False, mx=10)], "s", date(2026, 12, 16))
     w.answer(1)
     w.step = "vol"
-    assert w.answer(15) == "own"
     assert w.answer(100) == "ask" and w.step == "whole" and w.vol == 100
     w.answer(2)
     r = w.answer(30)

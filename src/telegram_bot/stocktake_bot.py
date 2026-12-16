@@ -82,21 +82,25 @@ def card(w):
                 _kb([(f"{v} мл", cb("vol", v)) for v in it["vols"]], [("← Назад", cb("back"))]))
     if w.step == "whole":
         q = f"Скільки <b>цілих</b> банок по <b>{w.vol} мл</b>?" if it["decant"] else "Скільки <b>штук</b> на полиці?"
-        if it["code"] in st.SHARED_JARS:
-            q += f"\n<i>Цілі по {st.SHARED_JARS[it['code']][1]} мл не рахуйте — вони будуть окремою позицією.</i>"
-        if it["code"] in st.PACK_OF:
-            q += "\n<i>Лише цілі. Відкриту банку рахуємо в розпиві.</i>"
+        if it["own_row"] and (w.vol in it["own_row"] or w.vol == it["vol"]):
+            own = " і ".join(f"{v} мл" for v in it["own_row"])
+            q += (f"\n<i>Банки {own} для продажу цілими будуть окремою позицією. Тут — лише ті, що підуть на розпив: "
+                  "кожну банку рахуємо один раз.</i>")
+        if not it["decant"] and it["code"] in w.own_packs:
+            q += "\n<i>Лише цілі для продажу, без тих, що вже порахували в розпиві.</i>"
         q += "\nНатисніть або впишіть число."
         rows = [[(str(n), cb("n", n)) for n in range(0, 5)], [(str(n), cb("n", n)) for n in range(5, 10)]]
         if it["decant"]:
-            rows = [rows[0], [("Банки іншого обʼєму", cb("othervol"))]]
+            other = [(f"Банки {v} мл", cb("vol", v)) for v in it["vols"] if v != w.vol and v not in [b for _, b in w.lots]]
+            rows = [rows[0], other, [("Інший обʼєм", cb("othervol"))]]
         return head + q, _kb(*rows, nav)
     got = "".join(f"Цілих: {a} × {b} мл\n" for a, b in w.lots)
-    q = got + "Скільки у <b>відкритій</b> банці? Натисніть частку або впишіть мл.\n<i>Відкритих кілька — впишіть мл разом.</i>"
+    q = got + f"Скільки у <b>відкритій</b> банці на <b>{w.vol} мл</b>? Натисніть частку або впишіть мл.\n<i>Відкритих кілька — впишіть мл разом.</i>"
     if it["only_shared"]:
         q += f"\n<i>Цілі по {w.vol} мл не рахуйте — вони будуть наступною позицією.</i>"
     fr = [(f"{t} · {round(w.vol * f)} мл", cb("n", round(w.vol * f))) for t, f in st.FRACTIONS]
-    more = [] if it["only_shared"] else [("+ Банки іншого обʼєму", cb("othervol"))]
+    left = [v for v in it["vols"] if v not in [b for _, b in w.lots]]
+    more = [] if it["only_shared"] else [(f"+ Банки {v} мл", cb("vol", v)) for v in left] or [("+ Інший обʼєм", cb("othervol"))]
     return head + q, _kb([("Відкритої немає", cb("n", 0))], fr[:2], fr[2:], more, nav)
 
 
@@ -143,8 +147,6 @@ async def step(uid, user, msg, res):
     w = walks[uid]
     if res == "bad":
         return await msg.answer("Не зрозумів число. Впишіть, наприклад, <code>3</code>.")
-    if res == "own":
-        return await msg.answer("Банки цього обʼєму — окрема позиція в списку, тут їх не рахуйте.")
     if isinstance(res, dict):
         _store(uid, user, w, res)
         await close_card(uid, f"✅ {escape(res['item']['name'])} — <b>{escape(st.lots_text(res))}</b>")
@@ -282,7 +284,8 @@ async def on_button(q: CallbackQuery):
         elif act == "othervol":
             w.step, res = "vol", "ask"
         elif act == "vol":
-            res = w.answer(float(val))
+            w.choose_vol(val)
+            res = "ask"
         elif act == "yes":
             res = w.accept()
         else:
