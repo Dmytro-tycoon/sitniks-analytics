@@ -88,11 +88,14 @@ def card(w):
                   "кожну банку рахуємо один раз.</i>")
         if not it["decant"] and it["code"] in w.own_packs:
             q += "\n<i>Лише цілі для продажу, без тих, що вже порахували в розпиві.</i>"
-        q += "\nНатисніть або впишіть число."
-        rows = [[(str(n), cb("n", n)) for n in range(0, 5)], [(str(n), cb("n", n)) for n in range(5, 10)]]
+        q += "\nНатисніть кнопку або просто напишіть число, наприклад 30."
+        first = 5 if it["decant"] else 10  # спершу 0–4 / 0–9, далі по 10 на кожне «Більша кількість»
+        lo, hi = (0, first) if not w.page else (first + 10 * (w.page - 1), first + 10 * w.page)
+        rows = [[(str(n), cb("n", n)) for n in range(a, a + 5)] for a in range(lo, hi, 5)]
+        rows.append(([("← Менша", cb("less"))] if w.page else []) + [("Більша кількість →", cb("more"))])
         if it["decant"]:
             other = [(f"Банки {v} мл", cb("vol", v)) for v in it["vols"] if v != w.vol and v not in [b for _, b in w.lots]]
-            rows = [rows[0], other, [("Інший обʼєм", cb("othervol"))]]
+            rows += [other, [("Інший обʼєм", cb("othervol"))]]
         return head + q, _kb(*rows, nav)
     got = "".join(f"Цілих: {a} × {b} мл\n" for a, b in w.lots)
     q = got + f"Скільки у <b>відкритій</b> банці на <b>{w.vol} мл</b>? Натисніть частку або впишіть мл.\n<i>Відкритих кілька — впишіть мл разом.</i>"
@@ -271,6 +274,9 @@ async def on_button(q: CallbackQuery):
         if not w or not w.item or key != w.key:
             return await q.answer("Ця картка вже неактуальна. Натисніть «Інвентаризація» → «Продовжити»." if not w else "")
         await q.answer()
+        if act in ("more", "less"):  # та сама картка, інші числа
+            w.page = max(0, w.page + (1 if act == "more" else -1))
+            return await q.message.edit_reply_markup(reply_markup=card(w)[1])
         if act == "back":
             w.back()
             res = "ask"

@@ -76,7 +76,7 @@ class Walk:
         self._reset()
 
     def _reset(self):
-        self.lots, self.pending = [], None
+        self.lots, self.pending, self.page = [], None, 0  # page — «Більша кількість»
         it = self.item
         self.vol = it["vol"] if it else 0
         self.step = "open" if it and it["only_shared"] else "whole"
@@ -109,7 +109,7 @@ class Walk:
         self._reset()
 
     def choose_vol(self, v):
-        self.vol, self.step = int(v), "whole"
+        self.vol, self.step, self.page = int(v), "whole", 0
 
     def answer(self, n):
         """Число для поточного кроку → готовий запис, "ask" (наступний крок) або "bad"."""
