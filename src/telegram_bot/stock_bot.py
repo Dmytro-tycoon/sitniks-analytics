@@ -1,6 +1,7 @@
 """Окремий Telegram-бот для закупівель.
 
 Команди:
+  /inventory, кнопка «📋 Інвентаризація» — підрахунок залишків по позиціях (stocktake_bot.py)
   /stock  — рекомендований залишок по ключових товарах (розпив + пакування)
   /start, /help — довідка
   /whoami — chat_id
@@ -12,6 +13,7 @@ from aiogram.filters import Command
 from aiogram.types import Message
 
 from src.config import settings
+from src.telegram_bot.stocktake_bot import MENU as STOCKTAKE_MENU, router as stocktake_router
 from src.purchasing.stock import (
     compute_recommended_stock,
     format_stock_report,
@@ -34,13 +36,16 @@ stock_dp = Dispatcher()
 
 @stock_dp.message(Command("start", "help"))
 async def cmd_start(message: Message):
+    private = message.chat.type == "private"
     await message.answer(
         "📦 <b>Бот закупівель</b>\n\n"
         "Рахую, скільки має бути на складі за темпом продажів із CRM.\n\n"
+        "📋 Інвентаризація — порахувати залишки, бот сам запише в таблицю\n"
         "/stock — рекомендований залишок по ключових товарах\n"
         "/whoami — мій chat_id\n\n"
         f"<i>Логіка: середній продаж/день × {DEFAULT_COVERAGE_DAYS} дн покриття "
-        f"(швидкість за {DEFAULT_WINDOW_DAYS} дн).</i>"
+        f"(швидкість за {DEFAULT_WINDOW_DAYS} дн).</i>",
+        reply_markup=STOCKTAKE_MENU if private else None,
     )
 
 
@@ -145,3 +150,7 @@ async def on_group_message(message: Message):
                 print(f"[receipts] скрін {group} {message.message_id}: {res}", flush=True)
             except Exception as e:  # noqa — у групу нічого не пишемо
                 _rlog.exception("receipts: failed screenshot %s: %s", message.message_id, e)
+
+
+# останнім: команди /start, /whoami, /stock і група обробляються вище
+stock_dp.include_router(stocktake_router)
