@@ -157,6 +157,11 @@ def setup_scheduler() -> AsyncIOScheduler:
         from src.purchasing.stock_auto import run as stock_auto_run
         scheduler.add_job(stock_auto_run, CronTrigger(hour=4, minute=40, timezone=KIEV_TZ),
                           id="stock_auto", replace_existing=True)
+    # Задоволеність клієнток для дашборда (з 17.12.2026), ~15 хв + пропущені ночі. SATISFACTION_MODE=off — вимкнути.
+    if os.getenv("SATISFACTION_MODE", "on") != "off":
+        from src.satisfaction.daily import nightly as satisfaction_run
+        scheduler.add_job(satisfaction_run, CronTrigger(hour=3, minute=0, timezone=KIEV_TZ),
+                          id="satisfaction_daily", replace_existing=True)
     # daily_ads_sheet_job більше НЕ окремим cron — write_daily_sums_to_sheet
     # тепер викликається інлайн наприкінці send_daily_ads_report (04:50),
     # щоб уникнути конкуренції за Sitniks API rate-limit.
