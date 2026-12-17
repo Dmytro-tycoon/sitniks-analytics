@@ -90,10 +90,10 @@ def setup_scheduler() -> AsyncIOScheduler:
             id="daily_analysis",
             replace_existing=True,
         )
-    # Звіт по рекламі — о 05:20 (з 14.10.2026; раніше 08:30)
+    # Звіт по рекламі — о 04:50 (з 17.12.2026; раніше 05:20, ще раніше 08:30)
     scheduler.add_job(
         send_daily_ads_report,
-        CronTrigger(hour=5, minute=20, timezone=KIEV_TZ),
+        CronTrigger(hour=4, minute=50, timezone=KIEV_TZ),
         id="daily_ads_report",
         replace_existing=True,
     )
@@ -158,7 +158,7 @@ def setup_scheduler() -> AsyncIOScheduler:
         scheduler.add_job(stock_auto_run, CronTrigger(hour=4, minute=40, timezone=KIEV_TZ),
                           id="stock_auto", replace_existing=True)
     # daily_ads_sheet_job більше НЕ окремим cron — write_daily_sums_to_sheet
-    # тепер викликається інлайн наприкінці send_daily_ads_report (05:20),
+    # тепер викликається інлайн наприкінці send_daily_ads_report (04:50),
     # щоб уникнути конкуренції за Sitniks API rate-limit.
     # Heartbeat: пише в лог кожні 30 хв — щоб бачити чи планувальник живий
     from apscheduler.triggers.interval import IntervalTrigger
