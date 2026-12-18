@@ -109,7 +109,8 @@ def grade(v, good, edge, higher=True) -> str:
     return "ok" if v >= good else "warn" if v >= edge else "bad"
 
 
-def build(days: dict, sat: list, cfg: dict, today: date, products: Optional[list] = None) -> dict:
+def build(days: dict, sat: list, cfg: dict, today: date, products: Optional[list] = None,
+          cohorts: Optional[list] = None, ads_month: Optional[dict] = None) -> dict:
     ready = [d for d, v in days.items() if d < today and v["all"]["to"] > 0 and v["all"]["ad"] > 0]
     if not ready:
         raise RuntimeError("у РНП немає жодного повного дня")
@@ -135,7 +136,8 @@ def build(days: dict, sat: list, cfg: dict, today: date, products: Optional[list
             "pay": pay, "sat": s, "goal": cfg["goal"], "net_prev": net_prev, "prev_end": prev_end,
             "forecast": forecast(now, md, cfg["model"]), "debt": cfg["debt"],
             "for_debt": for_debt(total(days, D - timedelta(days=6), D), cfg["debt_model"]),
-            "late": (today - D).days > 1, "budget": budget(days, D), "loco": locomotives(products or []), "growth": cfg.get("growth") or {}}
+            "late": (today - D).days > 1, "budget": budget(days, D), "loco": locomotives(products or []), "growth": cfg.get("growth") or {},
+            "repeat": repeat_orders(days, D), "client": new_client(cohorts or [], ads_month or {}), "channels": by_channel(cohorts or [], days), "first_products": first_products(cohorts or [])}
 
 
 def actions(x: dict) -> list:
@@ -239,7 +241,147 @@ def locomotives(rows: list) -> Optional[dict]:
             "next": [x for x in items if not is_loco(x) and sum(x["w"][:3]) / 3 >= LOCO_AVG]}
 
 
+# ---------- постійні клієнтки: три показники (власник 18.12.2026) ----------
+
+REPEAT_GOAL, NEW_GOOD, NEW_EDGE = 700, 2.0, 1.5  # повторних замовлень на місяць; маржа нової клієнтки за 90 днів на 1 ₴ реклами
+FIRST_MIN = 100  # менше клієнток — частка надто випадкова
+
+
+CH_SUM = {"all": (), "ig": ("ig",), "fb": ("fb",), "site": ("site_fb", "site_g", "site")}
+CH_FROM = date(2026, 10, 1)  # з цього дня в РНП реклама повністю розкладена по каналах
+
+
+def repeat_orders(days: dict, D: date) -> dict:
+    """Повторні замовлення з РНП, разом і по каналах: з початку місяця, темп, ті самі числа й увесь попередній місяць."""
+    first = D.replace(day=1)
+    prev = first - timedelta(days=1)
+    md = calendar.monthrange(D.year, D.month)[1]
+    out = {}
+    for ch, chs in CH_SUM.items():
+        now = total(days, first, D, *chs)
+        same = total(days, prev.replace(day=1), prev.replace(day=min(D.day, prev.day)), *chs)
+        full = total(days, prev.replace(day=1), prev, *chs)
+        out[ch] = {"now": now["rep"], "pace": now["rep"] / now["days"] * md if now["days"] >= MIN_DAYS else None,
+                   "same": same["rep"] if same["days"] else None, "prev": full["rep"] if full["days"] >= prev.day - 1 else None}
+    return out
+
+
+def by_channel(rows: list, days: dict) -> Optional[dict]:
+    """Нові клієнтки по каналах: маржа ÷ реклама каналу за ті самі дні. Спершу за 30 днів; щойно «дозріє» 31 день — за 90."""
+    for n, need in ((90, 31), (30, 14)):
+        r = {(x["day"], x["metric"]): x for x in rows}
+        ready = [date.fromisoformat(d) for d, m in r if m == f"ltv{n}_ig"]
+        ready = sorted(d for d in ready if d >= CH_FROM and d in days)
+        if len(ready) < need:
+            continue
+        ready = [d for d in ready if d > ready[-1] - timedelta(days=60)]
+        out = {"n": n, "a": ready[0], "b": ready[-1], "rows": {}}
+        for ch, chs in CH_SUM.items():
+            k = "" if ch == "all" else "_" + ch
+            get = lambda m: [r[d.isoformat(), m] for d in ready if (d.isoformat(), m) in r]
+            l, p = get(f"ltv{n}{k}"), get(f"repeat{n}{k}")
+            g, c = sum(float(x["num"]) for x in l), sum(float(x["den"]) for x in l)
+            ad = sum(days[d][q]["ad"] for d in ready for q in (chs or ("all",)))
+            out["rows"][ch] = {"new": c, "cost": ratio(ad, c), "margin": ratio(g, c), "v": ratio(g, ad),
+                               "back": ratio(sum(float(x["num"]) for x in p), sum(float(x["den"]) for x in p))}
+        return out
+    return None
+
+
+def new_client(rows: list, ads: dict) -> Optional[dict]:
+    """Маржа нової клієнтки за 90 днів ÷ реклама на одну нову клієнтку. Лише місяці, де всі дні вже «дозріли»."""
+    by = {}
+    for r in rows:
+        if r["metric"] == "ltv90":
+            x = by.setdefault(r["day"][:7], [0.0, 0.0, 0])
+            x[0] += float(r["num"])
+            x[1] += float(r["den"])
+            x[2] += 1
+    ready = [m for m in sorted(by) if by[m][2] == calendar.monthrange(int(m[:4]), int(m[5:]))[1] and by[m][1] and ads.get(m)]
+
+    def part(ms):
+        if len(ms) < 3:
+            return None
+        g, n, a = sum(by[m][0] for m in ms), sum(by[m][1] for m in ms), sum(ads[m] for m in ms)
+        return {"v": g / a, "margin": g / n, "cost": a / n, "a": ms[0], "b": ms[-1]}
+    if len(ready) < 3:
+        return None
+    return {"now": part(ready[-3:]), "was": part(ready[-6:-3]),
+            "months": [{"m": m, "n": by[m][1], "margin": by[m][0] / by[m][1], "cost": ads[m] / by[m][1], "v": by[m][0] / ads[m]} for m in ready[-6:]]}
+
+
+def first_products(rows: list) -> Optional[dict]:
+    """Який товар був у першій покупці → частка клієнток, що купили знову за 90 днів. Останні 365 «дозрілих» днів."""
+    part = [r for r in rows if r["metric"] == "first90"]
+    if not part:
+        return None
+    end = date.fromisoformat(max(r["day"] for r in part))
+    start = end - timedelta(days=364)
+    part = [r for r in part if r["day"] >= start.isoformat()]
+    out = {}
+    for r in sorted(part, key=lambda r: r["day"]):
+        for k, (n, rep, title) in (r["vals"] or {}).items():
+            x = out.setdefault(k, {"key": k, "n": 0, "rep": 0})
+            x["n"] += n
+            x["rep"] += rep
+            x["title"] = title
+    items = sorted(({**x, "v": x["rep"] / x["n"]} for x in out.values() if x["n"] >= FIRST_MIN), key=lambda x: (-x["v"], -x["n"]))
+    ids = [r for r in rows if r["metric"] == "repeat90" and start.isoformat() <= r["day"] <= end.isoformat()]
+    den = sum(float(r["den"]) for r in ids)
+    half = min(6, len(items) // 2)
+    back = {}
+    for ch in ("ig", "fb", "site"):
+        p = [r for r in rows if r["metric"] == f"repeat90_{ch}" and start.isoformat() <= r["day"] <= end.isoformat()]
+        n = sum(float(r["den"]) for r in p)
+        back[ch] = {"n": n, "v": sum(float(r["num"]) for r in p) / n if n >= FIRST_MIN else None}
+    return {"a": start, "b": end, "avg": sum(float(r["num"]) for r in ids) / den if den else None,
+            "back": back, "top": items[:half], "low": items[-half:][::-1] if half else []}
+
+
 # ---------- джерела ----------
+
+def parse_ads_month(values: list) -> dict:
+    """P&L → {"2026-08": реклама за місяць}: рядок «Інтернет-реклама», колонки за назвою місяця в шапці."""
+    head = next((r for r in values if any("Січень 20" in str(c) for c in r)), None)
+    line = next((r for r in values if r and str(r[0]).strip() == "Інтернет-реклама"), None)
+    if not head or not line:
+        return {}
+    names = ("Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень")
+    out = {}
+    for c, t in enumerate(head):
+        p = str(t).split()
+        if len(p) == 2 and p[0] in names and p[1].isdigit() and c < len(line) and isinstance(line[c], (int, float)) and line[c]:
+            out[f"{p[1]}-{names.index(p[0]) + 1:02}"] = abs(float(line[c]))
+    return out
+
+
+def fetch_ads_month(svc, cfg: dict) -> dict:
+    """Немає доступу до P&L — показник просто не покажемо, решта дашборда працює."""
+    if not cfg.get("pnl_sheet"):
+        return {}
+    try:
+        return parse_ads_month(svc.values().get(spreadsheetId=cfg["pnl_sheet"], range="'P&L'!A1:BZ60",
+                                                valueRenderOption="UNFORMATTED_VALUE").execute().get("values") or [])
+    except Exception as e:  # noqa
+        print(f"[dashboard] P&L: {type(e).__name__}", flush=True)
+        return {}
+
+
+COHORT_METRICS = ["repeat90", "ltv90", "first90", "repeat30"] + [f"{m}{n}{c}" for m in ("ltv", "repeat") for n in (30, 90) for c in ("_ig", "_fb", "_site")] + ["ltv30"]
+
+
+def fetch_cohorts(today: date) -> list:
+    """Когорти нових клієнток за 365 дозрілих днів (сторінками: Supabase віддає до 1000 рядків)."""
+    from src.database.supabase_client import get_client
+    out, i = [], 0
+    while True:
+        part = (get_client().table("satisfaction_daily").select("day,metric,num,den,vals").in_("metric", COHORT_METRICS)
+                .gte("day", (today - timedelta(days=470)).isoformat()).order("day").order("metric").range(i, i + 999).execute().data or [])
+        out += part
+        i += 1000
+        if len(part) < 1000:
+            return out
+
 
 def fetch_products(today: date) -> list:
     """Продажі товарів по днях (нічний показник products) для списку локомотивів."""
@@ -256,7 +398,7 @@ def fetch(today: Optional[date] = None) -> dict:
     svc = SheetsClient("google-service-account.json", cfg["rnp_sheet"])._service.spreadsheets()
     titles = {s["properties"]["title"] for s in svc.get(spreadsheetId=cfg["rnp_sheet"], fields="sheets.properties.title").execute()["sheets"]}
     months, m = [], today.replace(day=1)
-    for _ in range(3):
+    for _ in range(7):  # 90 днів дозрівання + 60 днів вікна по каналах
         if SHEET_NAMES[m.month] in titles:
             months.append(m)
         m = (m - timedelta(days=1)).replace(day=1)
@@ -274,4 +416,4 @@ def fetch(today: Optional[date] = None) -> dict:
         i += 1000
         if len(part) < 1000:
             break
-    return build(days, sat, cfg, today, fetch_products(today))
+    return build(days, sat, cfg, today, fetch_products(today), fetch_cohorts(today), fetch_ads_month(svc, cfg))

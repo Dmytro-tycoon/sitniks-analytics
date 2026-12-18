@@ -59,3 +59,30 @@ def test_first_day_skips_cancelled():
     from src.satisfaction.daily import first_day
     h = [order("2026-08-01T10:00:00Z", status="Відмінено"), order("2026-09-01T10:00:00Z"), order("2026-10-01T10:00:00Z")]
     assert first_day(h) == date(2026, 9, 1)
+
+
+def test_cohort_rows():
+    from src.satisfaction.daily import cohort_rows
+    a = order("2026-09-01T10:00:00Z", skus=("U-5-20", "U-5-50"))
+    for p in a["products"]:
+        p.update(costPrice=40, quantity=1)
+    a["products"].append({"productVariation": {"sku": "GIFT"}, "offerPriceDiscount": 0, "costPrice": 30, "quantity": 1})
+    b, late = order("2026-11-30T10:00:00Z"), order("2026-12-05T10:00:00Z")
+    a["totalPriceDiscount"] = 190  # 200 мінус знижка на замовлення
+    for o in (b, late):
+        o["totalPriceDiscount"] = 200
+        o["products"][0].update(costPrice=50, quantity=2)
+    old = [order("2026-01-01T10:00:00Z"), order("2026-09-01T10:00:00Z")]
+    a["managerComment"] = "Сайт skin-one.com.ua\nРеклама: meta / x"
+    r = {x["metric"]: x for x in cohort_rows(date(2026, 9, 1), [[a, b, late], old])}
+    ltv, first = r["ltv90"], r["first90"]
+    assert r["ltv90_site"]["num"] == ltv["num"] and r["repeat90_site"]["num"] == 1 and r["ltv90_ig"]["den"] == 0
+    assert (ltv["num"], ltv["den"]) == (80 + 100, 1)  # 91-й день і пізніше не рахуємо; давня клієнтка не нова
+    assert first["vals"]["U-5"][:2] == [1, 1] and "GIFT" not in first["vals"]
+
+
+def test_channel():
+    from src.satisfaction.daily import channel
+    t = lambda title, c="": channel({"salesChannel": {"title": title} if title else None, "managerComment": c})
+    assert t("skin.one.ua Tik-Tok") == t(None) == "ig" and t("Анастасія Ємець - косметолог-естетист") == "fb" and t("SKIN.ONE Viber") == "site"
+    assert t(None, "Сайт skin-one.com.ua Реклама: google / cpc") == "site" and t("skin.one.ua Tik-Tok", "Сайт skin-one.com.ua Реклама: instagram / bio") == "ig"

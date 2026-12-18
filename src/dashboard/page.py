@@ -5,7 +5,7 @@ import re
 from datetime import timedelta
 from html import escape as e
 
-from src.dashboard.data import actions, grade, ratio
+from src.dashboard.data import FIRST_MIN, NEW_EDGE, NEW_GOOD, REPEAT_GOAL, actions, grade, ratio
 
 MON = ("січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня", "листопада", "грудня")
 NOM = ("Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень")
@@ -15,7 +15,9 @@ WORD = {"ok": "у нормі", "warn": "увага", "bad": "погано", "wai
 NAMES = {"U-5": "Крем Bio Renaturation Repair", "U-12": "Крем для очей Bio Renaturation", "AG-1": "Крем SPF 50+ AG Skin", "U-23": "Крем з вітаміном К",
          "U-29": "Ламелярний крем Azulene Cica", "U-40": "Кушон Bloomveil", "U-3": "Кремова сироватка Calming K", "U-15": "Тонер Bio Renaturation",
          "U-13": "Сироватка Bio Renaturation", "U-14": "Тонер Bio Moisturizing Hyaluron", "U-65": "Крем з вітаміном К, лімітований", "U-59": "Есенція Azulene Cica",
-         "U-6": "Крем Bio Moisturizing Hyaluron", "U-26": "Тонер Barrier K Mist", "U-21": "Гель для вмивання Foaming K", "U-31": "Маска Tone Up Whitening", "U-9": "Гель для вмивання Bio Repair"}
+         "U-6": "Крем Bio Moisturizing Hyaluron", "U-26": "Тонер Barrier K Mist", "U-21": "Гель для вмивання Foaming K", "U-31": "Маска Tone Up Whitening", "U-9": "Гель для вмивання Bio Repair",
+         "U-20": "Гель Bio Intensive для проблемної шкіри", "R-32": "Крем для повік Golden Age", "R-33": "Маска з вугіллям Propiguard",
+         "АНТИОКСИДАНТНИЙ УЛЬТРАЗАХИСНИЙ КРЕМ OIL-FREE SPF 80 illumination": "Крем SPF 80 Oil-Free S4D"}
 CHAN = {"all": "Разом", "ig": "Instagram", "fb": "Facebook", "site": "Сайт разом", "site_fb": "з Meta", "site_g": "з Google"}
 
 
@@ -48,6 +50,52 @@ def growth(x):
                    f'<p class="mut">Дають {pct(L["share"])} обороту{was}</p><ul>{"".join(li(i) for i in L["items"])}</ul>'
                    + (f'<p class="next"><strong>Можуть стати локомотивами:</strong> {e(", ".join(product_name(i) for i in L["next"]))}</p>' if L["next"] else "")
                    + '<p class="mut note2">Локомотив: від 7 замовлень на тиждень протягом 8 тижнів, без провалів. Великий: від 40. «Тепер» – середнє за останні два тижні.</p></section>')
+
+
+def loyal(x):
+    """Блок «Постійні клієнтки»: повторні замовлення, вигідність нової клієнтки, після якого товару повертаються."""
+    R, c, k, f = x["repeat"], x["client"], x["channels"], x["first_products"]
+    r, prev = R["all"], NOM[x["prev_end"].month - 1]
+    mon = lambda m: NOM[int(m[5:]) - 1]
+    num = lambda v: "немає" if v is None else f"{v:.0f}"
+    tab = lambda head, body, cls="": (f'<table class="gt nc {cls}"><thead><tr>' + "".join(f'<th scope="col">{h}</th>' for h in head) + "</tr></thead><tbody>"
+                              + "".join(f'<tr class="{"sum" if t[0] == "Разом" else ""}"><th scope="row">{t[0]}</th>' + "".join(f"<td>{v}</td>" for v in t[1:]) + "</tr>" for t in body) + "</tbody></table>")
+    order = ("ig", "fb", "site", "all")
+    name = {**CHAN, "site": "Сайт"}
+    st = grade(r["pace"], REPEAT_GOAL, r["prev"] or REPEAT_GOAL)
+    word = {"ok": "ціль виконуємо", "warn": f"більше, ніж {prev.lower()}", "bad": f"менше, ніж {prev.lower()}" if r["prev"] else "менше цілі", "wait": "прогноз з 5-го дня"}[st]
+    pace = f"За таким темпом за місяць буде {r['pace']:.0f}, ціль {REPEAT_GOAL}" if r["pace"] is not None else f"Ціль {REPEAT_GOAL} на місяць"
+    out = (f'<section class="card half"><h3>Повторні замовлення за місяць</h3><p class="num">{r["now"]:.0f} <small>за {span(x["first"], x["D"])}</small></p>'
+           f'<div class="bar"><i style="width:{min(100, 100 * r["now"] / REPEAT_GOAL):.0f}%"></i></div><p class="mut">{pace}</p><p>{chip(st, word)}</p>'
+           + tab(("Канал", "Зараз", "Темп на місяць", f"{prev}, ті самі числа", f"{prev}, весь"), [(name[q], *(num(R[q][z]) for z in ("now", "pace", "same", "prev"))) for q in order], "h3")
+           + '<p class="mut note2">Канал, через який оформили саме повторне замовлення.</p></section>')
+    out += '<section class="card half"><h3>Скільки приносить нова клієнтка на 1 ₴ реклами</h3>'
+    if c:
+        n, w = c["now"], c["was"]
+        g = grade(n["v"], NEW_GOOD, NEW_EDGE)
+        tip = {"ok": "можна збільшувати рекламу", "warn": "бюджет тримати", "bad": "реклама задорога"}[g]
+        was = f', {mon(w["a"]).lower()}–{mon(w["b"]).lower()} було {dec(w["v"], 1)} ₴' if w else ""
+        out += (f'<p class="num">{dec(n["v"], 1)} ₴ <small>за 90 днів, {mon(n["a"]).lower()}–{mon(n["b"]).lower()}{was}</small></p><p>{chip(g, tip)}</p>'
+                + tab(("Місяць", "На 1 ₴", "Реклама на нову", "Маржа за 90 днів"), [(mon(m["m"]), f'{dec(m["v"], 1)} ₴', full(m["cost"]), full(m["margin"])) for m in c["months"]])
+                + f'<p class="mut note2">Від {dec(NEW_GOOD, 0)} можна збільшувати рекламу, {dec(NEW_EDGE, 1)}–{dec(NEW_GOOD, 0)} тримати, менше зменшувати. Місяць з’являється, коли мине 90 днів після його кінця.</p></section>')
+    else:
+        out += '<p class="mut">Ще немає даних.</p></section>'
+    if k:
+        cash = lambda v: "немає" if v is None else full(v)
+        early = " Це ранній сигнал: за 90 днів цифри будуть вищі. Межі 1,5 і 2 сюди не підходять." if k["n"] == 30 else ""
+        out += (f'<section class="card grow"><h3>Нові клієнтки по каналах, за перші {k["n"]} днів</h3><p class="mut">Перша покупка {span(k["a"], k["b"])}</p>'
+                + tab(("Канал", "На 1 ₴", "Нових", "Реклама на нову", f"Маржа за {k['n']} днів", "Повернулись"),
+                      [(name[q], f'{dec(v["v"], 1)} ₴' if v["v"] is not None else "немає", num(v["new"]), cash(v["cost"]), cash(v["margin"]), pct(v["back"])) for q in order for v in (k["rows"][q],)], "h5")
+                + f'<p class="mut note2">Канал першого замовлення. До нових входять і ті, хто прийшов без реклами, тому в Instagram цифра трохи завищена.{early}</p></section>')
+    if f and f["top"]:
+        li = lambda i: f'<li><span>{e(product_name(i))}<small>{i["n"]} клієнток</small></span><strong>{100 * i["v"]:.0f}%</strong></li>'
+        col = lambda h, its: f'<div><h4>{h}</h4><ul>{"".join(map(li, its))}</ul></div>'
+        back = ", ".join(f'{name[q]} {pct(v["v"])}' if v["v"] is not None else f'{name[q]} – ще мало даних' for q, v in f["back"].items())
+        avg = f'У середньому повертаються {pct(f["avg"])}: {back}. ' if f["avg"] is not None else ""
+        out += (f'<section class="card grow"><h3>Після якого товару клієнтки повертаються</h3><p class="mut">{avg}Перша покупка {f["a"]:%d.%m.%Y}–{f["b"]:%d.%m.%Y}</p>'
+                f'<div class="two">{col("Найчастіше", f["top"])}{col("Найрідше", f["low"])}</div>'
+                f'<p class="mut note2">Частка клієнток, які за 90 днів після першої покупки купили будь-що ще. Лише товари, з яких почали від {FIRST_MIN} клієнток. Це підказка, а не доказ: на повернення впливає і решта засобів у замовленні.</p></section>')
+    return out
 
 
 def dec(v, n=2):
@@ -107,7 +155,8 @@ footer{padding:24px var(--pad) 48px;font-size:14px;color:var(--mut)}.note{backgr
 .grow{flex:1 1 100%;padding-bottom:20px}.grow .num{font-size:34px;font-weight:700;line-height:1.15;margin:10px 0 12px}.grow .num small{font-size:16px;font-weight:400;color:var(--mut)}.grow .bar{background:var(--mutb)}.grow>p{margin:0 0 12px}
 .gt{table-layout:auto}.gt th,.gt td{padding:10px 8px;text-align:right!important;white-space:nowrap}.gt tr>:first-child{text-align:left!important;padding-left:0;width:auto}.gt tr>:last-child{padding-right:0}.gt td{color:var(--mut);font-size:16px;font-weight:400}.gt td:nth-child(2){color:var(--ink);font-weight:700}.gt .sub th{font-weight:400;padding-left:16px}.gt .sub td:nth-child(2){font-weight:400}.gt .sum>*{border-top:1px solid var(--ink);font-weight:700;color:var(--ink)}
 .grow ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:0 24px}.grow li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line);font-weight:500;line-height:1.3}.grow li small{display:block;font-weight:400;font-size:13px;color:var(--mut)}.next{padding-top:14px;border-top:1px solid var(--ink)}.note2{font-size:14px}.grow .note2{margin:12px 0 0}
-@media(max-width:640px){.gt tr>:nth-child(n){display:table-cell}.gt tr>:nth-child(3),.gt tr>:nth-child(4){display:none}.gt th,.gt td{padding:10px 5px;font-size:15px}.card{padding-left:16px;padding-right:16px}.tb{padding:16px 8px 6px}.tb h3{margin:0 5px 6px}table{table-layout:auto}th,td{padding:9px 5px}th:first-child{width:auto}tr>:nth-child(4),tr>:nth-child(5){display:none}td:nth-child(2),td:nth-child(3){white-space:nowrap}.chart .skip span{visibility:hidden}}
+.half{flex:1 1 440px;padding-bottom:20px}.half .num{font-size:34px;font-weight:700;line-height:1.15;margin:10px 0 12px}.half .num small{font-size:16px;font-weight:400;color:var(--mut)}.half .bar{background:var(--mutb)}.half .note2{margin:12px 0 0}.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:8px 40px}.two ul{display:block}.two h4{margin:8px 0;font-size:16px}.two strong{font-size:20px}
+@media(max-width:640px){.half{flex-basis:100%}.gt tr>:nth-child(n){display:table-cell}.gt tr>:nth-child(3),.gt tr>:nth-child(4){display:none}.gt th,.gt td{padding:10px 5px;font-size:15px}.nc tr>:nth-child(n){display:table-cell!important}.nc thead th{white-space:normal;font-size:13px}.h3 tr>:nth-child(3),.h5 tr>:nth-child(5){display:none!important}.half .num small{display:block}.gt:not(.nc) th,.gt:not(.nc) td,.h5 th,.h5 td{padding:10px 3px;font-size:14px}.gt .chip{padding:3px 7px;font-size:12px}.h5 thead th{font-size:12px}.card{padding-left:16px;padding-right:16px}.tb{padding:16px 8px 6px}.tb h3{margin:0 5px 6px}table{table-layout:auto}th,td{padding:9px 5px}th:first-child{width:auto}tr>:nth-child(4),tr>:nth-child(5){display:none}td:nth-child(2),td:nth-child(3){white-space:nowrap}.chart .skip span{visibility:hidden}}
 """
 
 
@@ -191,6 +240,7 @@ def render(x: dict, note: str = "") -> str:
 <main class="right"><section><h3>За {dm(D)}</h3><div class="big">{big}</div></section><section><h3>Що зробити сьогодні</h3><ol>{acts}</ol></section>
 {'<section><h3>Усе добре</h3><div class="chips">' + ''.join(chip('ok', t) for t in good) + '</div></section>' if good else ''}</main></div>
 <section class="sec"><div class="row"><h2>Важелі росту</h2><p class="mut">Більше локомотивів і бюджету за доброї окупності = більший оборот</p></div><div class="cards">{growth(x)}</div></section>
+<section class="sec"><div class="row"><h2>Постійні клієнтки</h2><p class="mut">Чи повертаються вони і чи вигідно залучати нових</p></div><div class="cards">{loyal(x)}</div></section>
 <section class="sec"><div class="row"><h2>Що впливає на прибуток</h2><p class="mut">{month}</p></div><div class="cards">{cards}</div></section>
 <section class="sec"><div class="row"><h2>Усі показники</h2><p class="mut">«Було» для грошей і реклами – {prev}, для клієнток – попередній такий самий період</p></div>{tables}</section>
 <footer>Прибуток – прогноз за темпом місяця мінус середні витрати з P&amp;L. Точна цифра буде після закриття місяця.</footer></div></body></html>"""

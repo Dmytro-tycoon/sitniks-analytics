@@ -71,6 +71,51 @@ def repeat_result(history: list, day: date, days: int) -> Optional[dict]:
             "items": n_products([o for d, o in sales if d == day])}
 
 
+def margin(orders: list) -> float:
+    """Товарна маржа, як у РНП: сума замовлення (зі знижкою на все замовлення) мінус собівартість, і подарунків теж."""
+    return sum(float(o.get("totalPriceDiscount") or 0) - sum(float(p.get("costPrice") or 0) * float(p.get("quantity") or 1)
+               for p in o.get("products") or []) for o in orders)
+
+
+CHANNELS = ("ig", "fb", "site")
+
+
+def channel(o: dict) -> str:
+    """Канал замовлення — ті самі правила, що в РНП (scripts/face_channels.py), три сайтові колонки разом."""
+    comment, title = o.get("managerComment") or "", ((o.get("salesChannel") or {}).get("title") or "")
+    if SITE_MARK in comment:
+        m = re.search(r"Реклама:\s*([^/\s]+)", comment)
+        return "ig" if m and m.group(1).lower() in ("instagram", "ig") else "site"  # link_in_bio з профілю
+    if title in ("SKIN.ONE Viber", "SKIN. ONE", "SKIN-ONE Assistant"):
+        return "site"
+    return "fb" if title.startswith("Анастасія Ємець") else "ig"
+
+
+def cohort_rows(day: date, clients: list, days: int = 90) -> list:
+    """Нові клієнтки дня (повні історії). Власник 18.12.2026, канал — за першим замовленням.
+    ltvN / ltvN_<канал>: num — їхня маржа за N днів, den — клієнток; repeatN_<канал>: повернулись / клієнток;
+    first90: {товар першої покупки: [клієнток, повернулись, назва]}."""
+    total, new, rep, first = Counter(), Counter(), Counter(), {}
+    for hist in clients:
+        r = repeat_result(hist, day, days)
+        if r is None:
+            continue
+        sales = sorted(((kyiv(o["createdAt"]), o) for o in hist if o.get("createdAt") and is_sale(o)), key=lambda x: x[0])
+        ch = channel(sales[0][1])
+        m = margin([o for t, o in sales if (t.date() - day).days <= days])
+        for k in ("", "_" + ch):
+            total[k] += m
+            new[k] += 1
+            rep[k] += r["repeat"]
+        for key, v in product_day([o for t, o in sales if t.date() == day]).items():
+            x = first.setdefault(key, [0, 0, v[3]])
+            x[0] += 1
+            x[1] += r["repeat"]
+    rows = [row(day, f"ltv{days}{k}", round(total[k]), new[k]) for k in ("", *("_" + c for c in CHANNELS))]
+    rows += [row(day, f"repeat{days}_{c}", rep["_" + c], new["_" + c]) for c in CHANNELS]
+    return rows + ([row(day, "first90", 0, new[""], first)] if days == 90 else [])
+
+
 def first_reply_min(msgs: list, uid) -> Optional[tuple]:
     """(час першого повідомлення клієнтки, хвилини до першої відповіді | None)."""
     from src.followup.after_delivery import _is_client
@@ -219,6 +264,8 @@ def product_base(sku, title="") -> str:
         return "U-12"  # дубль картки із сайту до 02.12.2026
     if "Barrier K Mist" in title:
         return "U-26"  # є і під артикулом S-26-150
+    if sku.startswith("R-33") and "оделююча" in title:
+        return "Моделююча анти-ейдж маска Renew"  # інший товар під тим самим артикулом
     if re.match(r"(S4|S|SFD)-", sku):
         for rx, name in S4D:
             if rx.search(title):
@@ -270,7 +317,10 @@ async def m_repeat(sc, today: date) -> list:
                or []) if ids else []
         grp = {r["order_id"]: {"send": "asked", "control": "control"}.get(r["decision"]) for r in log}
         num, den = Counter(), Counter()
-        for os_, hist in (await day_clients(sc, orders)).values():
+        clients = await day_clients(sc, orders)
+        if days != 60:
+            rows += cohort_rows(day, [h for _, h in clients.values() if h is not None], days)
+        for os_, hist in clients.values():
             if hist is None:
                 continue
             r = repeat_result(hist, day, days)

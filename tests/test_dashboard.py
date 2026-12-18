@@ -98,7 +98,7 @@ def test_access(monkeypatch):
 
 def test_product_grouping():
     from src.satisfaction.daily import product_base as b, product_day
-    assert b("U-5-20") == b("U-5-100") == "U-5" and b("AG-1-50") == "AG-1"
+    assert b("U-5-20") == b("U-5-100") == "U-5" and b("AG-1-50") == "AG-1" and b("R-33", "Моделююча маска") != b("R-33-10", "Заспокійлива маска")
     assert b("S4-27", "НЕВАГОМИЙ КРЕМ-ГЕЛЬ SPF50 Об'єм - 10, Бренд - S4Derma") == b("S-11-50", "О-П НЕВАГОМИЙ КРЕМ-ГЕЛЬ SPF50 Smart4Derma, 50 мл")
     assert b("S4-87", "Молочко Об'єм - 50") != b("S-4-50", "Щось інше, 50 мл")
     o = {"products": [{"title": "К, 10 мл", "productVariation": {"sku": "U-5-10"}, "offerPriceDiscount": 100, "costPrice": 40, "quantity": 2},
@@ -132,3 +132,53 @@ def test_render_growth():
                 prod(90, lambda k: {"X-1": [8, 700, 300, "О-П <b>Крем</b>, 50 мл"]}))
     h = render(b)
     assert "Ціль 16 000 ₴" in h and "<b>Крем" not in h and "великих 1 з 3" in h
+
+
+def cohort(a, n, num=1000, den=2, rep=1, vals=None):
+    out = []
+    for i in range(n):
+        d = (a + timedelta(i)).isoformat()
+        out += [{"day": d, "metric": "ltv90", "num": num, "den": den, "vals": None}, {"day": d, "metric": "repeat90", "num": rep, "den": den, "vals": None},
+                {"day": d, "metric": "first90", "num": 0, "den": den, "vals": vals or {"A-1": [2, 1, "<b>Крем</b> А"], "B-1": [1, 0, "Крем Б"], "C-1": [0 if i else 5, 0, "мало"]}}]
+    return out
+
+
+def test_new_client_only_mature_months():
+    rows = cohort(date(2026, 3, 1), 200)  # 01.03–16.09: вересень неповний
+    r = D.new_client(rows, {f"2026-{m:02}": 10000 for m in range(3, 10)})
+    assert [m["m"] for m in r["months"]] == [f"2026-{m:02}" for m in range(3, 9)]
+    assert r["now"]["v"] == pytest.approx(92000 / 30000) and r["now"]["margin"] == 500 and r["was"]["a"] == "2026-03"
+    assert D.new_client(rows, {}) is None and D.new_client([], {"2026-08": 1}) is None
+
+
+def test_first_products_and_render():
+    rows = cohort(date(2026, 3, 1), 200)
+    r = D.first_products(rows)
+    assert [i["key"] for i in r["top"]] == ["A-1"] and [i["key"] for i in r["low"]] == ["B-1"] and r["avg"] == .5
+    b = D.build(days(date(2026, 11, 1), 46), [], CFG, date(2026, 12, 17), None, rows, {f"2026-{m:02}": 10000 for m in range(3, 10)})
+    h = render(b)
+    assert "Після якого товару" in h and "<b>Крем" not in h and "3,1 ₴" in h and h.count("<section") == h.count("</section>")
+
+
+def test_repeat_orders():
+    r = D.repeat_orders(days(date(2026, 11, 1), 46), date(2026, 12, 16))
+    assert r["all"] == {"now": 14 * 16, "pace": 14 * 31, "same": 14 * 16, "prev": 14 * 30}
+    assert sum(r[c]["now"] for c in ("ig", "fb", "site")) == pytest.approx(14 * 16)
+    assert D.repeat_orders(days(date(2026, 12, 1), 3), date(2026, 12, 3))["all"] == {"now": 42, "pace": None, "same": None, "prev": None}
+
+
+def test_by_channel():
+    def rows(n, a, k):
+        return [{"day": (a + timedelta(i)).isoformat(), "metric": f"{m}{n}{c}", "num": v, "den": 2, "vals": None}
+                for i in range(k) for c in ("", "_ig", "_fb", "_site") for m, v in (("ltv", 2400), ("repeat", 1))]
+    d = days(date(2026, 9, 1), 100)
+    r = D.by_channel(rows(30, date(2026, 9, 25), 40), d)
+    assert r["n"] == 30 and r["a"] == date(2026, 10, 1)  # до 01.10 реклама по каналах неповна
+    assert r["rows"]["fb"]["cost"] == pytest.approx(900) and r["rows"]["fb"]["v"] == pytest.approx(2400 / 1800) and r["rows"]["site"]["back"] == .5
+    assert D.by_channel(rows(30, date(2026, 10, 1), 40) + rows(90, date(2026, 10, 1), 31), d)["n"] == 90
+    assert D.by_channel([], d) is None
+
+
+def test_parse_ads_month():
+    v = [["Статті", "Усього", "", "Січень 2026", "", "Лютий 2026"], ["Інтернет-реклама", -300, "", -100, .2, -200.5]]
+    assert D.parse_ads_month(v) == {"2026-01": 100, "2026-02": 200.5} and D.parse_ads_month([]) == {}
