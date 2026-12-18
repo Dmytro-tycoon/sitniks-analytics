@@ -109,7 +109,7 @@ def grade(v, good, edge, higher=True) -> str:
     return "ok" if v >= good else "warn" if v >= edge else "bad"
 
 
-def build(days: dict, sat: list, cfg: dict, today: date) -> dict:
+def build(days: dict, sat: list, cfg: dict, today: date, products: Optional[list] = None) -> dict:
     ready = [d for d, v in days.items() if d < today and v["all"]["to"] > 0 and v["all"]["ad"] > 0]
     if not ready:
         raise RuntimeError("у РНП немає жодного повного дня")
@@ -135,7 +135,7 @@ def build(days: dict, sat: list, cfg: dict, today: date) -> dict:
             "pay": pay, "sat": s, "goal": cfg["goal"], "net_prev": net_prev, "prev_end": prev_end,
             "forecast": forecast(now, md, cfg["model"]), "debt": cfg["debt"],
             "for_debt": for_debt(total(days, D - timedelta(days=6), D), cfg["debt_model"]),
-            "late": (today - D).days > 1}
+            "late": (today - D).days > 1, "budget": budget(days, D), "loco": locomotives(products or []), "growth": cfg.get("growth") or {}}
 
 
 def actions(x: dict) -> list:
@@ -178,6 +178,67 @@ def actions(x: dict) -> list:
     return sorted(out, key=lambda z: -z[0])[:3]
 
 
+# ---------- важелі росту: бюджет і локомотиви (власник 18.12.2026) ----------
+
+LOCO_AVG, LOCO_MIN, LOCO_BIG, LOCO_WEEKS = 7, 3.5, 40, 8  # замовлень на тиждень; провал = менше половини порога
+
+
+def budget(days: dict, D: date) -> list:
+    """Фактичні витрати по каналах: день D, середнє за 7 днів, тиждень перед тим, окупність 7 днів і порада."""
+    a, b = D - timedelta(days=6), D - timedelta(days=7)
+    out = []
+    for key, chs in (("all", ()), ("ig", ("ig",)), ("fb", ("fb",)), ("site", ("site_fb", "site_g", "site")), ("site_fb", ("site_fb",)), ("site_g", ("site_g",))):
+        n, w, d = total(days, a, D, *chs), total(days, b - timedelta(days=6), b, *chs), total(days, D, D, *chs)
+        pay = ratio(n["m"], n["ad"])
+        tip = None
+        if pay is not None and key in ("ig", "fb"):
+            tip = ("ok", "+15–20%") if pay >= 3 else ("warn", "тримати") if pay >= 2.5 else ("bad", "−20%")
+        elif pay is not None and key == "site":
+            tip = ("warn", "тримати") if pay >= 1.5 else ("bad", "−20%")
+        out.append({"key": key, "day": d["ad"], "now": n["ad"] / max(n["days"], 1), "was": w["ad"] / w["days"] if w["days"] else None, "pay": pay, "tip": tip})
+    return out
+
+
+def weeks(rows: list, end: date) -> Optional[dict]:
+    """Замовлення кожного товару по тижнях (перший — найновіший). Немає повних 8 тижнів → None."""
+    by = {r["day"]: r.get("vals") or {} for r in rows}
+    span_ = [(end - timedelta(days=k)).isoformat() for k in range(7 * LOCO_WEEKS)]
+    if any(d not in by for d in span_):
+        return None
+    out = {}
+    for k, d in enumerate(span_):
+        for key, (n, to, m, title) in by[d].items():
+            x = out.setdefault(key, {"w": [0] * LOCO_WEEKS, "to": 0, "m": 0, "title": title})
+            x["w"][k // 7] += n
+            x["to"] += to
+            x["m"] += m
+    return out
+
+
+def is_loco(x: dict) -> bool:
+    return sum(x["w"]) / LOCO_WEEKS >= LOCO_AVG and min(x["w"]) >= LOCO_MIN
+
+
+def locomotives(rows: list) -> Optional[dict]:
+    if not rows:
+        return None
+    end = date.fromisoformat(max(r["day"] for r in rows))
+    now, old = weeks(rows, end), weeks(rows, end - timedelta(days=28))
+    if now is None:
+        return None
+    items = []
+    for key, x in now.items():
+        last, before = sum(x["w"][:2]) / 2, sum(x["w"][2:]) / (LOCO_WEEKS - 2)
+        items.append({"key": key, **x, "avg": sum(x["w"]) / LOCO_WEEKS, "last": last,
+                      "trend": "bad" if last < .7 * before else "ok" if last > 1.2 * before else "warn"})
+    items.sort(key=lambda x: -x["avg"])
+    loco = [x for x in items if is_loco(x)]
+    to = sum(x["to"] for x in items) or 1
+    return {"end": end, "items": loco, "big": sum(x["avg"] >= LOCO_BIG for x in loco), "share": sum(x["to"] for x in loco) / to,
+            "was": sum(is_loco(x) for x in old.values()) if old else None,
+            "next": [x for x in items if not is_loco(x) and sum(x["w"][:3]) / 3 >= LOCO_AVG]}
+
+
 # ---------- джерела ----------
 
 def fetch(today: Optional[date] = None) -> dict:
@@ -206,4 +267,6 @@ def fetch(today: Optional[date] = None) -> dict:
         i += 1000
         if len(part) < 1000:
             break
-    return build(days, sat, cfg, today)
+    prod = (get_client().table("satisfaction_daily").select("day,vals").eq("metric", "products")
+            .gte("day", (today - timedelta(days=100)).isoformat()).order("day").limit(200).execute().data or [])
+    return build(days, sat, cfg, today, prod)

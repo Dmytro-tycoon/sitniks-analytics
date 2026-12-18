@@ -94,3 +94,41 @@ def test_access(monkeypatch):
             t = await r.text()
             assert r.status == 200 and "Місяць іде" in t and r.headers["Cache-Control"] == "no-store"
     asyncio.run(go())
+
+
+def test_product_grouping():
+    from src.satisfaction.daily import product_base as b, product_day
+    assert b("U-5-20") == b("U-5-100") == "U-5" and b("AG-1-50") == "AG-1"
+    assert b("S4-27", "НЕВАГОМИЙ КРЕМ-ГЕЛЬ SPF50 Об'єм - 10, Бренд - S4Derma") == b("S-11-50", "О-П НЕВАГОМИЙ КРЕМ-ГЕЛЬ SPF50 Smart4Derma, 50 мл")
+    assert b("S4-87", "Молочко Об'єм - 50") != b("S-4-50", "Щось інше, 50 мл")
+    o = {"products": [{"title": "К, 10 мл", "productVariation": {"sku": "U-5-10"}, "offerPriceDiscount": 100, "costPrice": 40, "quantity": 2},
+                      {"title": "К, 20 мл", "productVariation": {"sku": "U-5-20"}, "offerPriceDiscount": 150, "costPrice": 50, "quantity": 1},
+                      {"title": "Подарунок", "productVariation": {"sku": "U-9-5"}, "offerPriceDiscount": 0, "quantity": 1}]}
+    assert product_day([o]) == {"U-5": [1, 350, 220, "К, 10 мл"]}
+
+
+def prod(n_days, f):
+    end = date(2026, 12, 15)
+    return [{"day": (end - timedelta(k)).isoformat(), "vals": f(k)} for k in range(n_days)]
+
+
+def test_locomotives():
+    f = lambda k: {"A": [7, 700, 300, "A"], "B": [1, 100, 50, "B"], "C": [0 if 14 <= k < 21 else 2, 100, 50, "C"], "D": [2 if k < 21 else 0, 100, 50, "D"]}
+    r = D.locomotives(prod(90, f))
+    assert [i["key"] for i in r["items"]] == ["A", "B"] and r["big"] == 1 and r["was"] == 3  # 4 тижні тому C ще не мав провалу
+    assert [i["key"] for i in r["next"]] == ["C", "D"]  # C мав тиждень без продажів, D — новий
+    assert D.locomotives(prod(40, f)) is None and D.locomotives([]) is None
+
+
+def test_budget_tips():
+    r = {b["key"]: b for b in D.budget(days(date(2026, 11, 1), 46), date(2026, 12, 16))}
+    assert r["all"]["now"] == 12000 and r["site"]["now"] == pytest.approx(1800) and r["ig"]["tip"][0] == "warn" and r["site"]["tip"][0] == "warn"
+    r = {b["key"]: b for b in D.budget(days(date(2026, 11, 1), 46, m=15000), date(2026, 12, 16))}
+    assert r["ig"]["tip"][0] == r["site"]["tip"][0] == "bad"
+
+
+def test_render_growth():
+    b = D.build(days(date(2026, 11, 1), 46), [], {**CFG, "growth": {"budget_day": 16000, "pay": 2.75, "loco": 20, "big": 3}}, date(2026, 12, 17),
+                prod(90, lambda k: {"X-1": [8, 700, 300, "О-П <b>Крем</b>, 50 мл"]}))
+    h = render(b)
+    assert "Ціль 16 000 ₴" in h and "<b>Крем" not in h and "великих 1 з 3" in h

@@ -29,7 +29,7 @@ PAUSE = 0.5
 TARGETS = {"repeat90": 0.20, "reply15": 0.95, "conv_ig": 0.13, "conv_fb": 0.055, "ttn_next_day": 0.70,
            "care_good": 0.88, "refusal": 0.015}  # цілі власника 17.12.2026; to_branch — медіана 2 дні, автоповідомлень ≤3
 LAG = {"repeat30": 31, "repeat60": 61, "repeat90": 91, "reply": 1, "conv": 8, "ttn": 6, "branch": 11, "refusal": 21,
-       "care": 4, "auto": 1, "base": 8, "direct": 2}
+       "care": 4, "auto": 1, "base": 8, "direct": 2, "products": 2}
 BAD = {"Відмінено", "Відмовилась", "Не було в наявності", "Не підтверджено", "Новий"}
 STAFF = ("кокшаров", "тумаш", "чернявськ", "кириченк")
 SITE_MARK = "Сайт skin-one.com.ua"  # коментар замовлення із сайту (як у scripts/face_channels.py)
@@ -197,6 +197,65 @@ async def m_direct(sc, today: date) -> list:
     return [row(day, "direct_new", new, len(orders))]
 
 
+# Smart4Derma: розпив має окремий артикул на кожен об'єм (S4-27, S4-30), тому групуємо за назвою.
+S4D = [(re.compile(rx, re.I), name) for rx, name in (
+    (r"очі з пептид", "Крем під очі з пептидами S4D"), (r"екзосом.*очей|NAD.*очей", "Екзосомальний крем для очей S4D"),
+    (r"екзосом.*денн", "Екзосомальний денний крем SPF 30 S4D"), (r"екзосом.*нічн", "Екзосомальний нічний крем S4D"),
+    (r"дренажний крем", "Дренажний крем під очі S4D"), (r"крем-гель spf ?50", "Крем-гель SPF 50 S4D"), (r"очищув.*босфел", "Гель з босфелією S4D"),
+    (r"мінеральн.*тонер", "Мінеральний тонер S4D"), (r"гель-тонер", "Гель-тонер для сяяння S4D"), (r"молочко", "Молочко «Омега» S4D"),
+    (r"гідроміст|тонер age perf", "Гідроміст Age Performance S4D"), (r"активатор енергії|гель age perf", "Гель «Активатор енергії» S4D"),
+    (r"сироватка age perf|біоплазма", "Сироватка «Біоплазма» S4D"), (r"міцелярн.*купероз", "Міцелярний крем-гель, купероз S4D"),
+    (r"тонер.*купероз", "Тонер для чутливої шкіри S4D"), (r"денний.*купероз", "Денний крем для чутливої шкіри S4D"),
+    (r"нічний.*купероз", "Нічний крем для чутливої шкіри S4D"), (r"хронобіол", "Хроноліфтинг-крем S4D"), (r"золоті водорості", "Денний крем «Золоті водорості» S4D"),
+    (r"азеламід", "Флюїд «Азеламід» S4D"), (r"мультикислотна пінка", "Мультикислотна пінка S4D"), (r"aquagen", "Пінка Aquagen S4D"),
+    (r"ретинол.*церамід", "Крем з ретинолом S4D"), (r"церамід", "Крем із церамідами S4D"), (r"ботокс", "Ліфтинг-сироватка з ботокс-ефектом S4D"),
+    (r"магнол", "Маска «Магнолія» S4D"))]
+
+
+def product_base(sku, title="") -> str:
+    """Усі об'єми й розпив одного засобу = один товар: U-5-20, U-5-100 → U-5; Smart4Derma — за назвою."""
+    sku = (sku or "").strip()
+    if sku.startswith("intensyvnyi-omolodzhuiuchyi-krem-dlia-ochei-bio-renaturation"):
+        return "U-12"  # дубль картки із сайту до 02.12.2026
+    if "Barrier K Mist" in title:
+        return "U-26"  # є і під артикулом S-26-150
+    if re.match(r"(S4|S|SFD)-", sku):
+        for rx, name in S4D:
+            if rx.search(title):
+                return name
+        t = re.sub(r"\(.*|Об'єм.*|О-П|S4Derma|Smart4Derma|S4D|,?\s*\d+\s*(мл|г|шт)\b.*", "", title, flags=re.I)
+        t = re.sub(r"\s+", " ", t).strip(" ,.-")[:70]
+        return (t.capitalize() if t.isupper() else t) or sku
+    m = re.match(r"([A-Za-z][A-Za-z0-9]{0,5}-\d+)(?![A-Za-z0-9])", sku)
+    return m[1].upper() if m else sku
+
+
+def product_day(orders: list) -> dict:
+    """{товар: [замовлень, оборот, маржа, назва]} — безкоштовні позиції (подарунки) не рахуємо."""
+    out = {}
+    for o in orders:
+        seen = set()
+        for p in o.get("products") or []:
+            price, q = float(p.get("offerPriceDiscount") or 0), float(p.get("quantity") or 0)
+            title = re.sub(r"\s+", " ", p.get("title") or "")
+            key = product_base((p.get("productVariation") or {}).get("sku") or p.get("sku"), title)
+            if price <= 0 or not key:
+                continue
+            r = out.setdefault(key, [0, 0, 0, title[:90]])
+            r[0] += key not in seen
+            r[1] += price * q
+            r[2] += (price - float(p.get("costPrice") or 0)) * q
+            seen.add(key)
+    return {k: [v[0], round(v[1]), round(v[2]), v[3]] for k, v in out.items()}
+
+
+async def m_products(sc, today: date) -> list:
+    """Продажі кожного товару за день — для списку локомотивів у дашборді (власник 18.12.2026)."""
+    day = today - timedelta(days=LAG["products"])
+    orders = [o for o in await sc.get_orders_exact(*bounds(day)) if is_sale(o)]
+    return [row(day, "products", len(orders), len(orders), product_day(orders))]
+
+
 async def m_repeat(sc, today: date) -> list:
     """Головний показник: перша покупка в день когорти → нова покупка за 30/60/90 днів.
     Розрізи: кількість засобів у першому замовленні; repeatN_asked / _control — A/B «Як вам догляд?»."""
@@ -352,10 +411,10 @@ async def m_auto(sc, today: date) -> list:
     return [row(day, "auto_over3", sum(v > 3 for v in n.values()), len(n), [max(n.values(), default=0)])]
 
 
-METRICS = {"repeat": m_repeat, "base": m_base, "delivery": m_delivery, "conv": m_conv, "reply": m_reply, "care": m_care, "auto": m_auto, "direct": m_direct}
+METRICS = {"repeat": m_repeat, "base": m_base, "delivery": m_delivery, "conv": m_conv, "reply": m_reply, "care": m_care, "auto": m_auto, "direct": m_direct, "products": m_products}
 # показник, за яким видно, що розділ за ніч пораховано: (metric, LAG)
 MARK = {"repeat": ("repeat90", "repeat90"), "base": ("new_clients", "base"), "delivery": ("refusal", "refusal"), "conv": ("conv_ig", "conv"),
-        "reply": ("reply15", "reply"), "care": ("care_reply", "care"), "auto": ("auto_over3", "auto"), "direct": ("direct_new", "direct")}
+        "reply": ("reply15", "reply"), "care": ("care_reply", "care"), "auto": ("auto_over3", "auto"), "direct": ("direct_new", "direct"), "products": ("products", "products")}
 CATCH_UP_DAYS, CATCH_UP_PER_NIGHT = 7, 2
 
 

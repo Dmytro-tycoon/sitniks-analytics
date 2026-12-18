@@ -1,6 +1,8 @@
 """Сторінка дашборда: один HTML, гама «Шавлія» (власник 18.12.2026). Порядок: рішення → що впливає → усі показники."""
 from __future__ import annotations
 
+import re
+from datetime import timedelta
 from html import escape as e
 
 from src.dashboard.data import actions, grade, ratio
@@ -8,6 +10,44 @@ from src.dashboard.data import actions, grade, ratio
 MON = ("січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня", "листопада", "грудня")
 NOM = ("Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень")
 WORD = {"ok": "у нормі", "warn": "увага", "bad": "погано", "wait": "немає даних"}
+
+
+NAMES = {"U-5": "Крем Bio Renaturation Repair", "U-12": "Крем для очей Bio Renaturation", "AG-1": "Крем SPF 50+ AG Skin", "U-23": "Крем з вітаміном К",
+         "U-29": "Ламелярний крем Azulene Cica", "U-40": "Кушон Bloomveil", "U-3": "Кремова сироватка Calming K", "U-15": "Тонер Bio Renaturation",
+         "U-13": "Сироватка Bio Renaturation", "U-14": "Тонер Bio Moisturizing Hyaluron", "U-65": "Крем з вітаміном К, лімітований", "U-59": "Есенція Azulene Cica",
+         "U-6": "Крем Bio Moisturizing Hyaluron", "U-26": "Тонер Barrier K Mist", "U-21": "Гель для вмивання Foaming K", "U-31": "Маска Tone Up Whitening", "U-9": "Гель для вмивання Bio Repair"}
+CHAN = {"all": "Разом", "ig": "Instagram", "fb": "Facebook", "site": "Сайт разом", "site_fb": "з Meta", "site_g": "з Google"}
+
+
+def product_name(x):
+    if x["key"] in NAMES or " " in x["key"]:
+        return NAMES.get(x["key"], x["key"])
+    t = re.sub(r"О-П\s*|\(.*|,?\s*\d+\s*(мл|г)\b.*", "", x["title"]).strip(" ,")
+    return (t[:57].rsplit(" ", 1)[0] + "…") if len(t) > 60 else t or x["key"]
+
+
+def growth(x):
+    """Блок «Важелі росту»: рекламний бюджет і локомотиви."""
+    g, rows, L = x["growth"], x["budget"], x["loco"]
+    cell = lambda r: (f'<tr class="{"sub" if r["key"].startswith("site_") else "sum" if r["key"] == "all" else ""}"><th scope="row">{CHAN[r["key"]]}</th><td>{full(r["now"])}</td><td>{full(r["day"])}</td>'
+                      f'<td>{full(r["was"]) if r["was"] is not None else "немає"}</td><td>{dec(r["pay"])}</td><td>{chip(*r["tip"]) if r["tip"] else ""}</td></tr>')
+    tot, goal = rows[0]["now"], g.get("budget_day")
+    bar = lambda v, t: f'<div class="bar"><i style="width:{min(100, 100 * v / t):.0f}%"></i></div>' if t else ""
+    left = (f'<section class="card grow"><h3>Рекламний бюджет</h3><p class="num">{full(tot)} <small>на день, {span(x["D"] - timedelta(days=6), x["D"])}</small></p>{bar(tot, goal)}'
+            + (f'<p class="mut">Ціль {full(goal)} на день за окупності від {dec(g["pay"])}</p>' if goal else "")
+            + '<table class="gt"><thead><tr>' + "".join(f'<th scope="col">{c}</th>' for c in ("Канал", "На день", f"{x['D']:%d.%m}", "Тиждень тому", "Окупність", "Порада")) + "</tr></thead><tbody>"
+            + "".join(cell(r) for r in rows[1:] + rows[:1]) + '</tbody></table><p class="mut note2">Окупність за 7 днів. Порада: від 3 піднімати, 2,5–3 тримати, нижче зменшувати; для сайту межа 1,5.</p></section>')
+    if not L:
+        return left + '<section class="card grow"><h3>Товари-локомотиви</h3><p class="mut">Ще збираємо продажі за 8 тижнів.</p></section>'
+    n, t = len(L["items"]), g.get("loco")
+    tr = {"ok": "росте", "warn": "стабільно", "bad": "падає"}
+    li = lambda i: f'<li><span>{e(product_name(i))}<small>{i["avg"]:.0f} на тиждень, тепер {i["last"]:.0f}</small></span>{chip("wait" if i["trend"] == "warn" else i["trend"], tr[i["trend"]])}</li>'
+    big = f" з {g['big']}" if g.get("big") else ""
+    was = f", чотири тижні тому {L['was']}" if L["was"] is not None else ""
+    return left + (f'<section class="card grow"><h3>Товари-локомотиви</h3><p class="num">{n}{f" <small>з {t}</small>" if t else ""}<small>, великих {L["big"]}{big}</small></p>{bar(n, t)}'
+                   f'<p class="mut">Дають {pct(L["share"])} обороту{was}</p><ul>{"".join(li(i) for i in L["items"])}</ul>'
+                   + (f'<p class="next"><strong>Можуть стати локомотивами:</strong> {e(", ".join(product_name(i) for i in L["next"]))}</p>' if L["next"] else "")
+                   + '<p class="mut note2">Локомотив: від 7 замовлень на тиждень протягом 8 тижнів, без провалів. Великий: від 40. «Тепер» – середнє за останні два тижні.</p></section>')
 
 
 def dec(v, n=2):
@@ -64,7 +104,10 @@ ol{list-style:none;border-bottom:1px solid var(--ink)}ol li{display:flex;flex-wr
 th,td{padding:9px 12px;border-bottom:1px solid var(--line);text-align:right;font-weight:400;color:var(--mut)}thead th{font-size:14px;border-color:var(--ink)}tbody th{color:var(--ink);font-weight:500}tbody tr:last-child>*{border:0}
 th:first-child{text-align:left;width:30%}tr>:nth-child(5),tr>:nth-child(6){text-align:left}td:nth-child(2){font-weight:700;font-size:18px;color:var(--ink)}
 footer{padding:24px var(--pad) 48px;font-size:14px;color:var(--mut)}.note{background:var(--warnb);color:var(--warn);padding:12px var(--pad);font-weight:500}
-@media(max-width:640px){.tb{padding:16px 8px 6px}.tb h3{margin:0 5px 6px}table{table-layout:auto}th,td{padding:9px 5px}th:first-child{width:auto}tr>:nth-child(4),tr>:nth-child(5){display:none}td:nth-child(2),td:nth-child(3){white-space:nowrap}.chart .skip span{visibility:hidden}}
+.grow{flex:1 1 100%;padding-bottom:20px}.grow .num{font-size:34px;font-weight:700;line-height:1.15;margin:10px 0 12px}.grow .num small{font-size:16px;font-weight:400;color:var(--mut)}.grow .bar{background:var(--mutb)}.grow>p{margin:0 0 12px}
+.gt{table-layout:auto}.gt th,.gt td{padding:10px 8px;text-align:right!important;white-space:nowrap}.gt tr>:first-child{text-align:left!important;padding-left:0;width:auto}.gt tr>:last-child{padding-right:0}.gt td{color:var(--mut);font-size:16px;font-weight:400}.gt td:nth-child(2){color:var(--ink);font-weight:700}.gt .sub th{font-weight:400;padding-left:16px}.gt .sub td:nth-child(2){font-weight:400}.gt .sum>*{border-top:1px solid var(--ink);font-weight:700;color:var(--ink)}
+.grow ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:0 24px}.grow li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line);font-weight:500;line-height:1.3}.grow li small{display:block;font-weight:400;font-size:13px;color:var(--mut)}.next{padding-top:14px;border-top:1px solid var(--ink)}.note2{font-size:14px}.grow .note2{margin:12px 0 0}
+@media(max-width:640px){.gt tr>:nth-child(n){display:table-cell}.gt tr>:nth-child(3),.gt tr>:nth-child(4){display:none}.gt th,.gt td{padding:10px 5px;font-size:15px}.card{padding-left:16px;padding-right:16px}.tb{padding:16px 8px 6px}.tb h3{margin:0 5px 6px}table{table-layout:auto}th,td{padding:9px 5px}th:first-child{width:auto}tr>:nth-child(4),tr>:nth-child(5){display:none}td:nth-child(2),td:nth-child(3){white-space:nowrap}.chart .skip span{visibility:hidden}}
 """
 
 
@@ -147,6 +190,7 @@ def render(x: dict, note: str = "") -> str:
 <div style="margin-top:auto"><strong>Оборот по днях, найбільше {money(mx)}</strong><div class="chart" role="img" aria-label="Оборот і реклама по днях">{chart}</div><p style="font-size:14px;margin-top:8px">Світліше зелене – витрати на рекламу</p></div></section>
 <main class="right"><section><h3>За {dm(D)}</h3><div class="big">{big}</div></section><section><h3>Що зробити сьогодні</h3><ol>{acts}</ol></section>
 {'<section><h3>Усе добре</h3><div class="chips">' + ''.join(chip('ok', t) for t in good) + '</div></section>' if good else ''}</main></div>
+<section class="sec"><div class="row"><h2>Важелі росту</h2><p class="mut">Більше локомотивів і бюджету за доброї окупності = більший оборот</p></div><div class="cards">{growth(x)}</div></section>
 <section class="sec"><div class="row"><h2>Що впливає на прибуток</h2><p class="mut">{month}</p></div><div class="cards">{cards}</div></section>
 <section class="sec"><div class="row"><h2>Усі показники</h2><p class="mut">«Було» для грошей і реклами – {prev}, для клієнток – попередній такий самий період</p></div>{tables}</section>
 <footer>Прибуток – прогноз за темпом місяця мінус середні витрати з P&amp;L. Точна цифра буде після закриття місяця.</footer></div></body></html>"""
