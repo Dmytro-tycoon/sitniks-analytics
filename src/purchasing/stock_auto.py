@@ -342,6 +342,11 @@ async def run(dry=False):
           f"ТТН {n_ttn} (без дати НП {n_missing}), надходжень {len(receipts)}", flush=True)
     if not dry:
         write(svc, rows, res, now, None)
+        try:  # жовтий колір товарів-локомотивів у «Закуп 9 та 30»
+            from src.purchasing.loco_colors import update as loco_colors
+            loco_colors(svc)
+        except Exception as e:  # noqa
+            print(f"[loco_colors] помилка {type(e).__name__}: {str(e)[:200]}", flush=True)
     return res, active
 
 

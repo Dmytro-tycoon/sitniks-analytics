@@ -241,6 +241,13 @@ def locomotives(rows: list) -> Optional[dict]:
 
 # ---------- джерела ----------
 
+def fetch_products(today: date) -> list:
+    """Продажі товарів по днях (нічний показник products) для списку локомотивів."""
+    from src.database.supabase_client import get_client
+    return (get_client().table("satisfaction_daily").select("day,vals").eq("metric", "products")
+            .gte("day", (today - timedelta(days=100)).isoformat()).order("day").limit(200).execute().data or [])
+
+
 def fetch(today: Optional[date] = None) -> dict:
     from src.database.supabase_client import get_client
     from src.sheets.client import SHEET_NAMES, SheetsClient
@@ -267,6 +274,4 @@ def fetch(today: Optional[date] = None) -> dict:
         i += 1000
         if len(part) < 1000:
             break
-    prod = (get_client().table("satisfaction_daily").select("day,vals").eq("metric", "products")
-            .gte("day", (today - timedelta(days=100)).isoformat()).order("day").limit(200).execute().data or [])
-    return build(days, sat, cfg, today, prod)
+    return build(days, sat, cfg, today, fetch_products(today))
