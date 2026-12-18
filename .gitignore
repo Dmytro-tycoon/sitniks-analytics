@@ -7,3 +7,6 @@ __pycache__/
 *.log
 google-service-account.json
 data/
+
+# Фінансові параметри дашборда: лише локально й у Supabase dashboard_config
+config/dashboard.local.json

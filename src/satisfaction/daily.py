@@ -29,9 +29,10 @@ PAUSE = 0.5
 TARGETS = {"repeat90": 0.20, "reply15": 0.95, "conv_ig": 0.13, "conv_fb": 0.055, "ttn_next_day": 0.70,
            "care_good": 0.88, "refusal": 0.015}  # цілі власника 17.12.2026; to_branch — медіана 2 дні, автоповідомлень ≤3
 LAG = {"repeat30": 31, "repeat60": 61, "repeat90": 91, "reply": 1, "conv": 8, "ttn": 6, "branch": 11, "refusal": 21,
-       "care": 4, "auto": 1, "base": 8}
+       "care": 4, "auto": 1, "base": 8, "direct": 2}
 BAD = {"Відмінено", "Відмовилась", "Не було в наявності", "Не підтверджено", "Новий"}
 STAFF = ("кокшаров", "тумаш", "чернявськ", "кириченк")
+SITE_MARK = "Сайт skin-one.com.ua"  # коментар замовлення із сайту (як у scripts/face_channels.py)
 REFUSED, RECEIVED = {"102", "103", "105", "108"}, {"9", "10", "11"}
 
 
@@ -175,6 +176,25 @@ async def m_base(sc, today: date) -> list:
         since = (day - timedelta(days=n)).isoformat()
         rows.append(row(day, f"base{n}", sum(1 <= a <= n for a in ages), sum(v for d, v in past.items() if d >= since)))
     return rows
+
+
+async def m_direct(sc, today: date) -> list:
+    """Нові замовлення IG+FB без реклами (другий показник експерименту зі сторіс).
+    num — замовлення нових клієнток, den — усі замовлення чатів без реклами. Атрибуція — reported_ad_orders (звіт о 04:50),
+    тому лаг 2 дні. Сайт не рахуємо."""
+    from src.analyzer.order_status import is_countable_order
+    from src.database.supabase_client import get_client
+    day = today - timedelta(days=LAG["direct"])
+    ads = (get_client().table("reported_ad_orders").select("order_id,ad_title,is_stale").eq("order_date", day.isoformat())
+           .limit(1000).execute().data or [])
+    if not ads:
+        raise RuntimeError("reported_ad_orders: за день порожньо")
+    free = {r["order_id"] for r in ads if r["is_stale"] or "без реклами" in (r["ad_title"] or "").lower()}
+    orders = [o for o in await sc.get_orders_exact(*bounds(day)) if o["id"] in free and is_countable_order(o) and is_sale(o)
+              and SITE_MARK not in (o.get("managerComment") or "")]
+    clients = await day_clients(sc, orders)
+    new = sum(len(os_) for os_, h in clients.values() if h is not None and first_day(h) == day)
+    return [row(day, "direct_new", new, len(orders))]
 
 
 async def m_repeat(sc, today: date) -> list:
@@ -332,10 +352,10 @@ async def m_auto(sc, today: date) -> list:
     return [row(day, "auto_over3", sum(v > 3 for v in n.values()), len(n), [max(n.values(), default=0)])]
 
 
-METRICS = {"repeat": m_repeat, "base": m_base, "delivery": m_delivery, "conv": m_conv, "reply": m_reply, "care": m_care, "auto": m_auto}
+METRICS = {"repeat": m_repeat, "base": m_base, "delivery": m_delivery, "conv": m_conv, "reply": m_reply, "care": m_care, "auto": m_auto, "direct": m_direct}
 # показник, за яким видно, що розділ за ніч пораховано: (metric, LAG)
 MARK = {"repeat": ("repeat90", "repeat90"), "base": ("new_clients", "base"), "delivery": ("refusal", "refusal"), "conv": ("conv_ig", "conv"),
-        "reply": ("reply15", "reply"), "care": ("care_reply", "care"), "auto": ("auto_over3", "auto")}
+        "reply": ("reply15", "reply"), "care": ("care_reply", "care"), "auto": ("auto_over3", "auto"), "direct": ("direct_new", "direct")}
 CATCH_UP_DAYS, CATCH_UP_PER_NIGHT = 7, 2
 
 

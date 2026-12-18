@@ -48,6 +48,18 @@ def _remember(message: Message):
         sys.stdout.flush()
 
 
+@dp.message(Command("dashboard"))
+async def cmd_dashboard(message: Message):
+    from src.dashboard.web import login_url, users
+    uid = message.from_user.id if message.from_user else 0
+    if message.chat.type != "private" or uid not in users():
+        await message.answer("Дашборд відкривається лише власнику, в особистому чаті з ботом.")
+        return
+    await message.answer("📊 Дашборд SKIN.ONE. Кнопка діє 10 хвилин, після входу сторінка відкрита 30 днів.",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                             InlineKeyboardButton(text="Відкрити", url=login_url(uid))]]))
+
+
 @dp.message(Command("start", "help"))
 async def cmd_start(message: Message):
     _remember(message)

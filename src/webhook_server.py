@@ -158,6 +158,9 @@ def make_app() -> web.Application:
     # LiqPay callback (ізольований пакет, реєструє /liqpay/callback + /liqpay/health)
     from src.liqpay.callback import register_liqpay_routes
     register_liqpay_routes(app)
+    # Дашборд власника (src/dashboard), вхід через /dashboard у боті
+    from src.dashboard.web import register as register_dashboard
+    register_dashboard(app)
     return app
 
 
