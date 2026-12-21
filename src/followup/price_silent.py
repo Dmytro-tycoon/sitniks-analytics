@@ -43,8 +43,9 @@ OFFER_SINGLE = ("Добрий день! 🌿 {day} ви цікавились {pr
                 "Оформити для вас чи підібрати інший варіант? 😊")
 OFFER_TWO_SMALL = ("Добрий день! 🌿 {day} ви цікавились нашим доглядом. Для першого знайомства раджу менші об'єми: "
                    "{a} {va} за {pa} грн і {b} {vb} за {pb} грн, разом {total} грн 😊 Оформити для вас обидва чи почнемо з одного?")
-OFFER_TWO = ("Добрий день! 🌿 {day} ви цікавились нашим доглядом. Можна взяти {a} {va} за {pa} грн і {b} {vb} за {pb} грн. "
-             "Оформити для вас обидва чи почнемо з одного? 😊")
+# власник 21.12: не перелічувати обидва, а радити один — той, що є в меншому об'ємі (інакше дешевший)
+OFFER_TWO = ("Добрий день! 🌿 {day} ви цікавились нашим доглядом. Для першого знайомства раджу почати з одного засобу: "
+             "{a} {va} за {pa} грн 😊 Оформити його для вас чи одразу обидва?")
 # два засоби одного типу (два креми для обличчя) — це вибір, а не комплект
 OFFER_ALT = ("Добрий день! 🌿 {day} ви цікавились нашим доглядом. Можна почати з одного засобу: {a} {va} за {pa} грн "
              "або {b} {vb} за {pb} грн 😊 Який варіант оформити для вас?")
@@ -272,6 +273,8 @@ async def compose(texts: list, client_last: datetime, now: datetime) -> tuple:
         a, b = [await sm.extract_product([c], "acc") for c in cards]
         if a and b and a.lower() != b.lower() and not no_vol:
             var = "alt" if _same_use(a, b) else "two_small" if na > 1 and nb > 1 else "two"
+            if var == "two" and ((nb > 1, -pb) > (na > 1, -pa)):
+                a, va, pa, b, vb, pb = b, vb, pb, a, va, pa
             tpl = {"alt": OFFER_ALT, "two_small": OFFER_TWO_SMALL, "two": OFFER_TWO}[var]
             return None, tpl.format(day=day, a=a, va=va, pa=_n(pa), b=b, vb=vb, pb=_n(pb), total=_n(pa + pb)), var
         return None, OFFER_NONE.format(day=day, product="нашим доглядом"), "none"
