@@ -69,3 +69,46 @@ def test_report_text_shadow():
              "B": [{"client_name": "Оля"}], "errors": []}
     t = report_text(stats, at(2))
     assert "тіньовий режим" in t and "надіслав би" in t and "Оля" in t
+
+
+def _compose(texts, monkeypatch, names):
+    import asyncio
+    from datetime import timedelta
+    from src.followup import price_silent as ps, silent_mid as sm
+    import pytz
+    from datetime import datetime
+    now = datetime(2026, 12, 22, 9, 0, tzinfo=pytz.utc)
+
+    async def fake(t, *a):
+        return next((v for k, v in names.items() if k in " ".join(t)), None)
+    monkeypatch.setattr(ps, "extract_product", fake)
+    monkeypatch.setattr(sm, "extract_product", fake)
+    return asyncio.run(ps.compose(texts, now - timedelta(hours=20), now))
+
+
+PAD = " Опис засобу, склад і дія на шкіру, як користуватись і кому підійде найкраще." * 2
+
+
+def test_offer_texts(monkeypatch):
+    face = "Омолоджувальний крем Repair" + PAD + "\n10 мл - 375 грн\n20 мл - 685 грн"
+    eye = "Крем для очей Eye Cream" + PAD + "\n30 мл - 2165 грн\n5 мл - 495 грн"
+    k50 = "Крем з вітаміном К" + PAD + "\n50 мл - 1895 грн."
+    n = {"Repair": "крем Repair", "Eye": "крем для очей", "вітаміном": "крем К"}
+    _, t, v = _compose([face], monkeypatch, n)
+    assert v == "small" and "10 мл за 375 грн" in t and t.startswith("Добрий день! 🌿 Вчора")
+    _, t, v = _compose([face, "10 мл немає"], monkeypatch, n)
+    assert "20 мл за 685 грн" in t
+    _, t, v = _compose([k50], monkeypatch, n)
+    assert v == "single" and "50 мл за 1895 грн" in t
+    _, t, v = _compose([face, eye, face], monkeypatch, n)   # та сама картка двічі — не третій засіб
+    assert v == "two_small" and "разом 870 грн" in t
+    _, t, v = _compose([face, k50], monkeypatch, n)          # два креми для обличчя — вибір, без суми
+    assert v == "alt" and "разом" not in t
+    _, t, v = _compose(["Фото каталогу"], monkeypatch, {})
+    assert v == "none" and "нашим доглядом" in t
+    _, t, v = _compose(["Набір з 4 засобів" + PAD, "Ціна 4745 грн"], monkeypatch, {})
+    assert v == "kit" and "набором за 4745 грн" in t
+    _, t, v = _compose([face + "\n\n" + eye + "\n\nЯкі об'єми бажаєте?)"], monkeypatch, n)   # два засоби одним повідомленням
+    assert v == "two_small" and "разом 870 грн" in t
+    _, t, v = _compose(["30 мл - 3750 грн", "Бажаєте спробувати?)"], monkeypatch, {})
+    assert v == "single" and "засобом – 30 мл за 3750 грн" in t

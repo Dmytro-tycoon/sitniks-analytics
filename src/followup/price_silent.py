@@ -35,6 +35,25 @@ MAX_SENDS_PER_RUN = 40
 TEXT_NAMED = "Добрий день! 🌿 {day} ви цікавились {product}. Хочете, підкажу, чи підійде цей засіб саме вам?"
 TEXT_GENERIC = "Добрий день! 🌿 {day} ви цікавились нашим доглядом. Хочете, підкажу, чи підійде він саме вам?"
 
+# власник 21.12.2026: «підкажу, чи підійде?» не дало продажів (1 замовлення проти 1 у контролі) —
+# замість питання даємо конкретну пропозицію з об'ємом і ціною з картки менеджерки
+OFFER_SMALL = ("Добрий день! 🌿 {day} ви цікавились {product}. Для першого знайомства раджу {vol} за {price} грн – "
+               "так зручно спробувати, чи підійде засіб саме вам 😊 Оформити для вас?")
+OFFER_SINGLE = ("Добрий день! 🌿 {day} ви цікавились {product} – {vol} за {price} грн. "
+                "Оформити для вас чи підібрати інший варіант? 😊")
+OFFER_TWO_SMALL = ("Добрий день! 🌿 {day} ви цікавились нашим доглядом. Для першого знайомства раджу менші об'єми: "
+                   "{a} {va} за {pa} грн і {b} {vb} за {pb} грн, разом {total} грн 😊 Оформити для вас обидва чи почнемо з одного?")
+OFFER_TWO = ("Добрий день! 🌿 {day} ви цікавились нашим доглядом. Можна взяти {a} {va} за {pa} грн і {b} {vb} за {pb} грн. "
+             "Оформити для вас обидва чи почнемо з одного? 😊")
+# два засоби одного типу (два креми для обличчя) — це вибір, а не комплект
+OFFER_ALT = ("Добрий день! 🌿 {day} ви цікавились нашим доглядом. Можна почати з одного засобу: {a} {va} за {pa} грн "
+             "або {b} {vb} за {pb} грн 😊 Який варіант оформити для вас?")
+OFFER_SET = ("Добрий день! 🌿 {day} ви цікавились нашим доглядом. Для першого знайомства можна взяти всі засоби "
+             "в найменших об'ємах, разом {total} грн 😊 Оформити для вас усе чи почнемо з одного засобу?")
+OFFER_KIT = ("Добрий день! 🌿 {day} ви цікавились набором за {price} грн. "
+             "Оформити для вас набір чи почнемо з одного засобу? 😊")
+OFFER_NONE = "Добрий день! 🌿 {day} ви цікавились {product}. Підказати, з якого варіанту краще почати? 😊"
+
 PRICE_Q = re.compile(r"ц[іiи]н|скільки|скiльки|вартіст|вартує|прайс|почому|сколько|стоимост|price", re.I)
 PRICE_A = re.compile(r"\d[\d\s.,]*\s*(грн|₴|uah|гривень)", re.I)
 OTHER_FLOW = re.compile(r"знижк\w*\s+10\s*%|10\s*%\s*знижк|−\s*10\s*%|-\s*10\s*%|реквізит|iban|\bUA\d{10,}|оплат|передоплат|privat24|переказ|карт[ауи] для", re.I)
@@ -166,6 +185,112 @@ async def extract_product(manager_texts: list) -> Optional[str]:
     return None
 
 
+_CARD_TAIL = re.compile(r"розпив|пакуван|об.?[єе]м|оригінал|варт|ціна|як[іи]й?\b|бажаєте|зручно", re.I)
+
+
+def split_card(t: str) -> list:
+    """Два засоби в одному повідомленні (опис → ціни → опис → ціни) → дві картки."""
+    from src.followup.silent_mid import VOL_PRICE
+    parts, cur, priced = [], [], False
+    for line in (t or "").split("\n"):
+        has = bool(VOL_PRICE.search(line))
+        if priced and not has and len(line.strip()) >= 15 and not _CARD_TAIL.search(line):
+            parts.append("\n".join(cur))
+            cur, priced = [], False
+        cur.append(line)
+        priced = priced or has
+    parts.append("\n".join(cur))
+    out: list = []
+    for x in parts:
+        if out and (len(x.strip()) < 80 or not VOL_PRICE.search(x)):
+            out[-1] += "\n" + x      # хвіст без власної ціни — частина попередньої картки
+        else:
+            out.append(x)
+    return out
+
+
+def price_cards(texts: list) -> list:
+    """Картки з цінами без повторів (та сама картка від агента «Ціна?» і від менеджерки = одна)."""
+    from src.followup.silent_mid import VOL_PRICE
+    out: dict = {}
+    for t in (c for x in texts for c in split_card(x)):
+        if len(t or "") >= 80 and VOL_PRICE.search(t):
+            out[re.sub(r"\W+", "", t.lower())[:40]] = t
+    return list(out.values())
+
+
+def small_of(texts: list) -> tuple:
+    """→ (найменший об'єм, ціна, скільки різних об'ємів). Дві ціни на один об'єм (зі знижкою) — менша."""
+    from src.followup.silent_mid import VOL_PRICE, _unit
+    p: dict = {}
+    for t in texts:
+        for v, u, price in VOL_PRICE.findall(t or ""):
+            k, pr = float(v.replace(",", ".")), int(re.sub(r"\s", "", price))
+            if k not in p or pr < p[k][1]:
+                p[k] = (f"{v} {_unit(u)}", pr)
+    if not p:
+        return None, None, 0
+    return (*p[min(p)], len(p))
+
+
+def _same_use(a: str, b: str) -> bool:
+    """Обидва засоби — креми (чи сироватки) для однієї зони: клієнтка обирає один, а не бере пару."""
+    eye = [bool(re.search(r"очей|очі|eye", x, re.I)) for x in (a, b)]
+    kind = [next((k for k in ("крем", "сироватк") if k in x.lower()), x) for x in (a, b)]
+    return eye[0] == eye[1] and kind[0] == kind[1]
+
+
+def kit_price(texts: list) -> Optional[int]:
+    """Ціна набору («Вартість: 4745 грн», «Ціна набору 4775 грн»), якщо в чаті лише одна ціна й мова про набір."""
+    if not any(re.search(r"наб[оі]р|\bсет", t or "", re.I) for t in texts):
+        return None
+    found = {int(re.sub(r"\s", "", x)) for t in texts for x in re.findall(r"(\d[\d ]{2,6}\d)\s*(?:грн|₴)", t or "", re.I)}
+    return found.pop() if len(found) == 1 else None
+
+
+def _n(x: int) -> str:
+    return f"{x:,}".replace(",", " ") if x >= 10000 else str(x)
+
+
+async def compose(texts: list, client_last: datetime, now: datetime) -> tuple:
+    """→ (назва засобу, текст, варіант): small | single | two | set | none."""
+    from src.followup import silent_mid as sm
+
+    day = day_word(client_last, now)
+    cards = price_cards(texts)
+    short = [t for t in texts if t and len(t) < 80]
+    no_vol = any(sm.NO_VOL.search(t) for t in short)
+    types = [sm.name_of(c, sm.kind_of(c) or "") for c in cards]
+    if len(cards) >= 3:
+        got = [small_of([c]) for c in cards]
+        # сума має сенс лише для різних типів засобів, де всюди є менший об'єм
+        if all(types) and len(set(types)) == len(types) and all(n > 1 for _, _, n in got) and not no_vol:
+            return None, OFFER_SET.format(day=day, total=_n(sum(p for _, p, _ in got))), "set"
+        return None, OFFER_NONE.format(day=day, product="нашим доглядом"), "none"
+    if len(cards) == 2:
+        (va, pa, na), (vb, pb, nb) = (small_of([c]) for c in cards)
+        a, b = [await sm.extract_product([c], "acc") for c in cards]
+        if a and b and a.lower() != b.lower() and not no_vol:
+            var = "alt" if _same_use(a, b) else "two_small" if na > 1 and nb > 1 else "two"
+            tpl = {"alt": OFFER_ALT, "two_small": OFFER_TWO_SMALL, "two": OFFER_TWO}[var]
+            return None, tpl.format(day=day, a=a, va=va, pa=_n(pa), b=b, vb=vb, pb=_n(pb), total=_n(pa + pb)), var
+        return None, OFFER_NONE.format(day=day, product="нашим доглядом"), "none"
+    kit = kit_price(texts) if not cards else None
+    if kit:
+        return None, OFFER_KIT.format(day=day, price=_n(kit)), "kit"
+    product = await extract_product(cards or texts)
+    v, pr, n = small_of(cards + short)
+    if v:
+        fixed = sm.fix_volume((v, str(pr)), short, cards + short)   # «10 мл немає» — беремо доступний
+        v, pr = (fixed[0], int(fixed[1])) if fixed else (None, None)
+    if product and v:
+        tpl, var = (OFFER_SMALL, "small") if n > 1 else (OFFER_SINGLE, "single")
+        return product, tpl.format(day=day, product=product, vol=v, price=_n(pr)), var
+    if v and n == 1 and not cards:      # менеджерка надіслала лише «30 мл - 3750 грн» без назви
+        return None, OFFER_SINGLE.format(day=day, product="засобом", vol=v, price=_n(pr)), "single"
+    return product, OFFER_NONE.format(day=day, product=product or "нашим доглядом"), "none"
+
+
 # ---------- журнал (Supabase analytics, таблиця followup_log) ----------
 
 def _db():
@@ -222,8 +347,7 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
             if not v.ok:
                 continue
             g = group_of(c["id"])
-            product = await extract_product(v.manager_texts) if g == "A" else None
-            text = render(product, v.client_last, now) if g == "A" else ""
+            product, text, _ = await compose(v.manager_texts, v.client_last, now) if g == "A" else (None, "", "")
             row = {
                 "chat_id": c["id"], "mode": m, "grp": g,
                 "manager": c.get("assignedManagerName"), "client_name": c.get("userName"),
