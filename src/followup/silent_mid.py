@@ -670,7 +670,7 @@ async def extract_product(manager_texts: list, case: str = "gen") -> Optional[st
         return None
     try:
         name = ((await _ask_json(_product_prompt(case), text)) or {}).get("product") or None
-        if name and 2 <= len(name) <= 60 and "\n" not in name:
+        if name and 2 <= len(name) <= 90 and "\n" not in name:   # 21.12: «омолоджуючим кремом для очей Bio Renaturation Repair Eye Cream» = 62
             name = re.sub(r"\s*\(.*?\)", "", name).strip().strip("\"' ")
             if name.count("«") > name.count("»"):
                 name += "»"

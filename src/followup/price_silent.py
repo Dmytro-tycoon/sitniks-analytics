@@ -194,7 +194,7 @@ async def extract_product(manager_texts: list) -> Optional[str]:
         raw = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
         m = re.search(r"\{.*\}", raw, re.S)
         name = (json.loads(m.group(0)).get("product") if m else None) or None
-        if name and 2 <= len(name) <= 60 and "\n" not in name:
+        if name and 2 <= len(name) <= 90 and "\n" not in name:   # 21.12: «омолоджуючим кремом для очей Bio Renaturation Repair Eye Cream» = 62
             name = re.sub(r"\s*\(.*?\)", "", name)
             return name.strip().strip("«»\"' ") or None
     except Exception as e:  # noqa: BLE001 — дотиск не має падати через назву

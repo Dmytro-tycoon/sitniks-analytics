@@ -155,3 +155,15 @@ def test_two_spf_is_choice():
     from src.followup.price_silent import _same_use
     assert _same_use("санблок SPF 30", "крем-гель SPF 50")
     assert not _same_use("крем Repair", "крем для очей Repair")
+
+
+def test_long_product_name_is_kept(monkeypatch):
+    import asyncio
+    from src.followup import silent_mid as sm
+    name = "омолоджуючий крем для очей Bio Renaturation Repair Eye Cream Intensive"
+    assert 60 < len(name) <= 90
+
+    async def fake(system, text):
+        return {"product": name}
+    monkeypatch.setattr(sm, "_ask_json", fake)
+    assert asyncio.run(sm.extract_product(["картка"], "acc")) == name
