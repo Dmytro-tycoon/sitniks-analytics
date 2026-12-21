@@ -131,3 +131,32 @@ def test_emoji_sets():
                                                    "по текстурі і у використанні, чи все підійшло? 🙂")
     assert build_text(m, "morning", emoji="В").startswith("Доброго дня! ☀️") and build_text(m, "morning", emoji="В").endswith("😊")
     assert build_text(m, "evening", emoji="В").startswith("Доброго вечора! 🌙")
+
+
+def test_manager_asked_pause():
+    from src.followup.after_delivery import REPEAT_DAYS, manager_asked
+    now, created = k(2026, 12, 21, 11), k(2026, 12, 15, 11)
+    ask = lambda t, who="Даша", text="Доброго дня! Як вам крем?": [{"createdAt": t.isoformat(), "managerName": who, "text": text}]
+    assert REPEAT_DAYS == 90
+    assert manager_asked(ask(k(2026, 12, 18, 11)), created, now) == "менеджерка вже питала «як вам»"
+    assert "3 місяців" in manager_asked(ask(k(2026, 10, 1, 11)), created, now)
+    assert manager_asked(ask(k(2026, 9, 1, 11)), created, now) is None
+    assert manager_asked(ask(k(2026, 12, 18, 11), who=None), created, now) is None
+    assert manager_asked(ask(k(2026, 12, 18, 11), text="Бажаєте замовити?"), created, now) is None
+
+
+def test_recent_sent_pages(monkeypatch):
+    import src.followup.after_delivery as ad
+    data = [{"order_id": str(i), "chat_id": f"c{i}"} for i in range(1500)]
+
+    class Q:
+        def __getattr__(self, n):
+            return lambda *a, **kw: self
+        def range(self, a, b):
+            self.r = (a, b)
+            return self
+        def execute(self):
+            return type("R", (), {"data": data[self.r[0]:self.r[1] + 1]})()
+    monkeypatch.setattr(ad, "_db", lambda: Q())
+    chats, orders = ad.recent_sent(90)
+    assert len(chats) == 1500 and "1400" in orders

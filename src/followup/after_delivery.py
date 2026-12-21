@@ -7,7 +7,8 @@
   виняток: якщо до ранку вікно Instagram/FB (~6 діб від останнього повідомлення клієнтки)
   закриється — пишемо в день отримання о 19:00–19:30;
 - не пишемо, якщо після отримання в чаті вже була переписка, замовлення відмінене/повернене,
-  або цьому чату вже писали за останні 30 днів;
+  або цю клієнтку вже питали за останні 90 днів — бот чи менеджерка вручну
+  (власник 21.12.2026: 3 місяці замість 30 днів, щоб не питати постійних щоразу);
 - повторні клієнтки (07.12.2026): пишемо лише якщо в замовленні є засіб, якого вона раніше
   не замовляла (питаємо саме про нові), або попереднє замовлення було понад 180 днів тому;
 - контрольна група 20% (env AFTER_DELIVERY_CONTROL_PCT) — їм не пишемо; 2 місяці, далі всім;
@@ -160,7 +161,7 @@ MORNING = (time(11, 0), time(13, 0))
 EVENING = (time(19, 0), time(19, 30))
 WINDOW_H = 6 * 24          # вікно Instagram/FB від останнього повідомлення клієнтки
 SAFETY_MIN = 60            # запас до закриття вікна
-REPEAT_DAYS = 30
+REPEAT_DAYS = 90           # пауза між питаннями одній клієнтці (власник 21.12.2026: 3 місяці)
 OLD_CLIENT_DAYS = 180      # попереднє замовлення давніше — питаємо як у нової
 LOOKBACK_DAYS = 25         # замовлення, створені за стільки днів
 REPLY_STATUS = "В роботі"
@@ -254,10 +255,30 @@ def sent_counts() -> dict:
         off += 1000
 
 
-def recent_chat_ids(days: int) -> set:
+def recent_sent(days: int) -> tuple:
+    """→ (чати, замовлення), за якими вже питали за останні days днів. Посторінково: Supabase віддає ≤1000 рядків."""
     since = (datetime.now(pytz.utc) - timedelta(days=days)).isoformat()
-    res = _db().table("after_delivery_log").select("chat_id").eq("sent_ok", True).gte("sent_at", since).execute()
-    return {r["chat_id"] for r in (res.data or [])}
+    chats, orders, off = set(), set(), 0
+    while True:
+        res = _db().table("after_delivery_log").select("order_id,chat_id").eq("sent_ok", True).gte("sent_at", since) \
+            .order("order_id").range(off, off + 999).execute()
+        rows = res.data or []
+        chats |= {r["chat_id"] for r in rows if r.get("chat_id")}
+        orders |= {str(r["order_id"]) for r in rows}
+        if len(rows) < 1000:
+            return chats, orders
+        off += 1000
+
+
+def manager_asked(msgs: list, created: datetime, now: datetime) -> Optional[str]:
+    """Менеджерка вручну питала «як вам …»: після цього замовлення або за останні REPEAT_DAYS днів → причина пропуску."""
+    asked = [_ts(x["createdAt"]) for x in msgs
+             if x.get("createdAt") and x.get("managerName") and ASKED.search(x.get("text") or "")]
+    if any(t > created for t in asked):
+        return "менеджерка вже питала «як вам»"
+    if any(now - t < timedelta(days=REPEAT_DAYS) for t in asked):
+        return "менеджерка питала менше 3 місяців тому"
+    return None
 
 
 def log_row(row: dict):
@@ -458,7 +479,7 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
         done = logged_orders([str(o["id"]) for o in cand])
         cand = [o for o in cand if str(o["id"]) not in done]
         np = await np_receipts([(o["delivery"]["billOfLading"], (o.get("client") or {}).get("phone")) for o in cand])
-        recent = recent_chat_ids(REPEAT_DAYS)
+        recent, recent_orders = recent_sent(REPEAT_DAYS)
         ever = sent_counts()
         idx = None
         seen_chats: set = set()
@@ -507,6 +528,9 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
             except Exception as e:  # noqa: BLE001 — спробуємо на наступному проході
                 stats["errors"].append(f"№{base['order_number']}: історія замовлень ({type(e).__name__})")
                 continue
+            if any(str(x.get("id")) in recent_orders for x in prev):   # та сама клієнтка в іншому чаті
+                final("цій клієнтці вже писали")
+                continue
             ask_items, why_items = new_items(o, prev, now)
             if ask_items is None:
                 final(why_items)
@@ -529,9 +553,9 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
                 final("після отримання вже була переписка")
                 continue
             created = _ts(o.get("createdAt")) or (received - timedelta(days=7))
-            if any(_ts(x["createdAt"]) > created and x.get("managerName") and ASKED.search(x.get("text") or "")
-                   for x in msgs if x.get("createdAt")):
-                final("менеджерка вже питала «як вам»")
+            asked = manager_asked(msgs, created, now)
+            if asked:
+                final(asked)
                 continue
             window_last = client_last if base["source"] in WINDOW_SOURCES else None  # Viber/Telegram — без вікна
             slot, why = plan_slot(received, window_last, now)
