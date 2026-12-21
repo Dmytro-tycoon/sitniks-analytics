@@ -115,3 +115,10 @@ def test_offer_texts(monkeypatch):
     serum = "Сироватка Peptide" + PAD + "\n30 мл - 1490 грн"
     _, t, v = _compose([serum, eye], monkeypatch, {**n, "Peptide": "сироватку Peptide"})   # радимо один — менший об'єм
     assert v == "two" and "крем для очей 5 мл за 495 грн" in t and "1490" not in t
+    kc = "Крем з вітаміном К USOLAB" + PAD + "\n15 мл - 725 грн\n50 мл.- 1765 грн."
+    _, t, v = _compose([kc], monkeypatch, n)      # 15 мл закінчується → розпив 10 мл
+    assert v == "small" and "розпив 10 мл за 353 грн" in t and "725" not in t
+    _, t, v = _compose([kc, "10 мл немає"], monkeypatch, n)
+    assert "725" not in t and "353" not in t
+    _, t, v = _compose(["15 мл - 725 грн", "Бажаєте?"], monkeypatch, {})
+    assert "кремом з вітаміном К" in t and "розпив 10 мл за 353 грн" in t

@@ -220,6 +220,12 @@ def price_cards(texts: list) -> list:
     return list(out.values())
 
 
+# власник 21.12: крем з вітаміном К USOLAB (U-23) — пакування 15 мл за 725 грн закінчується, у постачальника немає →
+# пропонуємо мінімальний розпив 10 мл. Ціну змінять — оновити тут (або прибрати правило, коли 15 мл повернеться).
+K_PACK = (15.0, 725)
+K_DECANT = (10.0, ("розпив 10 мл", 353))
+
+
 def small_of(texts: list) -> tuple:
     """→ (найменший об'єм, ціна, скільки різних об'ємів). Дві ціни на один об'єм (зі знижкою) — менша."""
     from src.followup.silent_mid import VOL_PRICE, _unit
@@ -231,7 +237,12 @@ def small_of(texts: list) -> tuple:
                 p[k] = (f"{v} {_unit(u)}", pr)
     if not p:
         return None, None, 0
-    return (*p[min(p)], len(p))
+    n = len(p)
+    if p.get(K_PACK[0], ("", 0))[1] == K_PACK[1]:
+        del p[K_PACK[0]]
+        p[K_DECANT[0]] = (K_DECANT[1][0], p.get(K_DECANT[0], K_DECANT[1])[1])
+        n = max(n, 2)     # є і менший, і більший об'єм — «для першого знайомства»
+    return (*p[min(p)], n)
 
 
 def _same_use(a: str, b: str) -> bool:
@@ -284,11 +295,16 @@ async def compose(texts: list, client_last: datetime, now: datetime) -> tuple:
     product = await extract_product(cards or texts)
     v, pr, n = small_of(cards + short)
     if v:
-        fixed = sm.fix_volume((v, str(pr)), short, cards + short)   # «10 мл немає» — беремо доступний
-        v, pr = (fixed[0], int(fixed[1])) if fixed else (None, None)
+        fixed = sm.fix_volume((v.replace("розпив ", ""), str(pr)), short, cards + short)   # «10 мл немає» — беремо доступний
+        if fixed and (fixed[0], int(fixed[1])) == ("15 мл", K_PACK[1]):
+            fixed = None
+        if not fixed or int(fixed[1]) != pr:
+            v, pr = (fixed[0], int(fixed[1])) if fixed else (None, None)
     if product and v:
         tpl, var = (OFFER_SMALL, "small") if n > 1 else (OFFER_SINGLE, "single")
         return product, tpl.format(day=day, product=product, vol=v, price=_n(pr)), var
+    if v == K_DECANT[1][0] and not cards:   # лише «15 мл - 725 грн» без назви — це крем К
+        return None, OFFER_SMALL.format(day=day, product="кремом з вітаміном К", vol=v, price=_n(pr)), "small"
     if v and n == 1 and not cards:      # менеджерка надіслала лише «30 мл - 3750 грн» без назви
         return None, OFFER_SINGLE.format(day=day, product="засобом", vol=v, price=_n(pr)), "single"
     return product, OFFER_NONE.format(day=day, product=product or "нашим доглядом"), "none"
