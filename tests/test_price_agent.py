@@ -225,3 +225,18 @@ def test_pick_card_rejects_other_product(monkeypatch):
     monkeypatch.setattr(ag, "card_matches", unknown)      # перевірка недоступна — як раніше, найчастіша
     best, rej = asyncio.run(ag.pick_card([(cream, "a"), (cream, "b"), (serum, "c")]))
     assert best[2] == 2 and not rej
+
+
+def test_combo_card_needs_both_items(monkeypatch):
+    import asyncio
+    from src.price_agent import agent as ag
+
+    async def yes(title, items):
+        return True, ""
+    monkeypatch.setattr(ag, "card_matches", yes)
+    pad = " Опис засобу, склад і дія на шкіру, як користуватись і кому підійде найкраще." * 2
+    eye = {"text": "Крем для очей" + pad + "\n5 мл - 495 грн"}
+    face = {"text": "Крем для обличчя" + pad + "\n10 мл - 375 грн"}
+    mk = lambda items: {"ad_title": "🔥Омолоджувальне комбо🔥 20.10", "items": items, "kind": "combo", "card_at": "1"}
+    best, rej = asyncio.run(ag.pick_card([(mk([eye]), "a"), (mk([eye]), "b"), (mk([face, eye]), "c")]))
+    assert best[1] == "c" and rej[0][0] == "лише один засіб із комбо"

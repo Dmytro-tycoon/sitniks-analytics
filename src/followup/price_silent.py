@@ -59,7 +59,7 @@ PRICE_Q = re.compile(r"ц[іiи]н|скільки|скiльки|вартіст|�
 PRICE_A = re.compile(r"\d[\d\s.,]*\s*(грн|₴|uah|гривень)", re.I)
 OTHER_FLOW = re.compile(r"знижк\w*\s+10\s*%|10\s*%\s*знижк|−\s*10\s*%|-\s*10\s*%|реквізит|iban|\bUA\d{10,}|оплат|передоплат|передплат|privat24|переказ|карт[ауи] для", re.I)
 REFUSAL = re.compile(
-    r"^\s*(ні|нi|нет)\b|не\s+треба|не\s+потрібно|не\s+цікав|подума|дорого|пізніше|поки\s+(що\s+)?(дякую|ні)\b|наразі\s+(дякую|ні)\b|після\s+зарплат|не\s+зараз|не\s+на\s+часі",
+    r"^\s*(?:(?:а|ой|та|та\s+ні|дякую)[,\s]+)?(ні|нi|нет)\b|шукаю\s+саме|не\s+треба|не\s+потрібно|не\s+цікав|подума|дорого|пізніше|поки\s+(що\s+)?(дякую|ні)\b|наразі\s+(дякую|ні)\b|після\s+зарплат|не\s+зараз|не\s+на\s+часі",
     re.I,
 )
 AGREED = re.compile(r"^\s*так\b|бажаю|хочу\s+замов|замовля|оформ|беру\b|давайте", re.I)
@@ -67,6 +67,9 @@ AGREED = re.compile(r"^\s*так\b|бажаю|хочу\s+замов|замовл
 
 # клієнтка подякувала, ми вже попрощались — не турбуємо
 CLOSED = re.compile(r"^\W*(гаразд\W+)?(звертайтес|звертайтеся|навзаєм|будь\s+ласка\W*$|пишіть,?\s+якщо)", re.I)
+
+
+BYE = re.compile(r"^\W*(щиро\s+|дуже\s+)?дякую(\s+(гарно|дуже|вам|щиро|за\s+(відповідь|інформацію)))*\W*$", re.I)
 
 
 def mode() -> str:
@@ -127,6 +130,9 @@ def classify(msgs: list, has_order: bool, now: datetime, user_id=None) -> Verdic
         return Verdict(False, "відмова / «подумаю»")
     if any(AGREED.search(t) for t in ctexts):
         return Verdict(False, "погодилась — веде менеджерка")
+    after = [m.get("text") or "" for m in mg if m["createdAt"] > cl[-1]["createdAt"]]
+    if BYE.search(ctexts[-1]) and not any("?" in t or PRICE_A.search(t) for t in after):
+        return Verdict(False, "подякувала й попрощались")   # «Дякую гарно» → «🙂»
     if re.search(r"дякую", ctexts[-1], re.I) and "?" not in ctexts[-1] and any(
             CLOSED.search(m.get("text") or "") for m in mg if m["createdAt"] > cl[-1]["createdAt"]):
         return Verdict(False, "подякувала й попрощались")
@@ -278,6 +284,8 @@ def small_of(texts: list) -> tuple:
 
 def _same_use(a: str, b: str) -> bool:
     """Обидва засоби — креми (чи сироватки) для однієї зони: клієнтка обирає один, а не бере пару."""
+    if all(re.search(r"SPF|санблок|сонцезахис", x, re.I) for x in (a, b)):
+        return True
     eye = [bool(re.search(r"очей|очі|eye", x, re.I)) for x in (a, b)]
     kind = [next((k for k in ("крем", "сироватк") if k in x.lower()), x) for x in (a, b)]
     return eye[0] == eye[1] and kind[0] == kind[1]

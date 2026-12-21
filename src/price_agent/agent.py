@@ -657,6 +657,11 @@ async def pick_card(lst: list) -> tuple:
     rejected = []
     for s_, n in Counter(sig(cd) for cd, _ in lst).most_common():
         cd, cid = max(((cd, cid) for cd, cid in lst if sig(cd) == s_), key=lambda x: x[0]["card_at"])
+        if "комбо" in ad_key(cd["ad_title"]):      # 21.12: до комбо «прилипла» картка лише з кремом для очей
+            from src.followup.price_silent import price_cards
+            if len(price_cards([i.get("text") or "" for i in cd["items"]])) < 2:
+                rejected.append(("лише один засіб із комбо", cid))
+                continue
         ok, what = await card_matches(cd["ad_title"], cd["items"])
         if ok is False:
             rejected.append((what or "інший засіб", cid))

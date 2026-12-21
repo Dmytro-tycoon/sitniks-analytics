@@ -145,3 +145,13 @@ def test_agent_price_chat():
     bye = chat + [m(9, "Дякую", "c"), m(10, "Звертайтеся за потреби 😊", "shop")]
     assert not classify(bye, False, at(5), "c").ok
     assert not classify(chat + [m(9, "Поки дякую", "c"), m(10, "Добре", "shop")], False, at(5), "c").ok
+    no = chat + [m(9, "А ні, я шукаю саме бб", "c"), m(9, "Дякую гарно)", "c"), m(10, "🙂", "shop")]
+    assert not classify(no, False, at(5), "c").ok
+    assert not classify(chat + [m(9, "Дякую гарно)", "c"), m(10, "🙂", "shop")], False, at(5), "c").ok
+    assert classify(chat + [m(9, "Дякую", "c"), m(10, "Бажаєте спробувати?", "shop")], False, at(5), "c").ok
+
+
+def test_two_spf_is_choice():
+    from src.followup.price_silent import _same_use
+    assert _same_use("санблок SPF 30", "крем-гель SPF 50")
+    assert not _same_use("крем Repair", "крем для очей Repair")
