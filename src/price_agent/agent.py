@@ -624,6 +624,57 @@ class Agent:
             print(f"[price_agent] catch-up done: {len(chats)} chats, answered {sent}", flush=True)
 
 
+# 21.12: з одного чату до реклами сироватки Medik8 «прилипла» картка крему — 9 клієнток отримали не той засіб.
+# Тепер картку зберігаємо, лише якщо вона не суперечить назві реклами.
+_MATCH_PROMPT = (
+    "Магазин косметики. Дано назву реклами в Instagram/Facebook і картку, яку надсилають клієнткам, що спитали ціну з цієї реклами. "
+    "Чи про ТОЙ САМИЙ засіб (або набір/догляд) картка? "
+    "match=false — у назві реклами названо конкретний засіб, бренд або лінійку, а картка явно про інший засіб. "
+    "match=true — засіб збігається, або картка є одним із засобів набору чи комбо з назви, або назва загальна "
+    "(комбо, підбір догляду, проблема шкіри) і картка їй не суперечить. Мова, регістр, дати й службові слова "
+    "(широка, залученість, дубль, лімітований) не важливі. «Омолоджувальне комбо» = креми USOLAB Bio Renaturation Repair для обличчя та очей. "
+    'Поверни тільки JSON {"match": true|false, "card": "<засіб у картці, 2–6 слів>"}.')
+
+
+async def card_matches(title: str, items: list) -> tuple:
+    """→ (True | False | None, назва засобу в картці). None — перевірити не вдалося (тоді поводимось, як раніше)."""
+    from src.followup.silent_mid import _ask_json
+    body = "\n---\n".join(i["text"][:900] for i in items if i.get("text"))
+    try:
+        res = await _ask_json(_MATCH_PROMPT, f"РЕКЛАМА: {title}\n\nКАРТКА:\n{body}") or {}
+        ok = res.get("match")
+        return (ok if isinstance(ok, bool) else None), str(res.get("card") or "")[:80]
+    except Exception as e:  # noqa: BLE001
+        print(f"[price_agent] card check failed: {e}", flush=True)
+        return None, ""
+
+
+async def pick_card(lst: list) -> tuple:
+    """[(картка, chat_id)] однієї реклами → ((картка, chat_id, скільки разів) | None, [відхилені засоби]).
+    Найчастіша картка, що відповідає рекламі; не підходить — беремо наступну за частотою."""
+    from collections import Counter
+    sig = lambda cd: tuple((i.get("text") or i.get("img") or "").strip() for i in cd["items"])
+    rejected = []
+    for s_, n in Counter(sig(cd) for cd, _ in lst).most_common():
+        cd, cid = max(((cd, cid) for cd, cid in lst if sig(cd) == s_), key=lambda x: x[0]["card_at"])
+        ok, what = await card_matches(cd["ad_title"], cd["items"])
+        if ok is False:
+            rejected.append((what or "інший засіб", cid))
+            continue
+        cd["kind"] = Counter(x["kind"] for x, _ in lst if sig(x) == s_).most_common(1)[0][0]
+        return (cd, cid, n), rejected
+    return None, rejected
+
+
+def rejected_text(bad: list) -> str:
+    lines = ["⚠️ Агент «Ціна?»: картка не відповідає рекламі, не зберіг"]
+    for title, rejected, has_other in bad:
+        for what, cid in rejected:
+            lines.append(f"\n• Реклама: {title}\n  У чаті надіслали: {what}\n  🔗 {sitniks_link(cid)}")
+        lines.append("  Взяв іншу картку, яка підходить." if has_other else "  Нову картку не взяв.")
+    return "\n".join(lines)
+
+
 async def seed_cards(days: int = 3, save: bool = True):
     """Щодня 07:30 (і при старті, якщо карток немає): для кожної реклами — НАЙЧАСТІША картка,
     якою менеджерки відповідали на питання про ціну за останні days днів."""
@@ -656,18 +707,21 @@ async def seed_cards(days: int = 3, save: bool = True):
             await asyncio.sleep(0.15)
     finally:
         await sc.close()
-    cards = {}
+    cards, bad = {}, []
     for k, lst in found.items():
-        sig = lambda cd: tuple((i.get("text") or i.get("img") or "").strip() for i in cd["items"])
-        cnt = Counter(sig(cd) for cd, _ in lst)
-        best_sig, best_n = cnt.most_common(1)[0]
-        cd, cid = max(((cd, cid) for cd, cid in lst if sig(cd) == best_sig), key=lambda x: x[0]["card_at"])
-        kinds = Counter(x["kind"] for x, _ in lst if sig(x) == best_sig)
-        cd["kind"] = kinds.most_common(1)[0][0]
+        best, rejected = await pick_card(lst)
+        if rejected:
+            print(f"[price_agent] card rejected: {lst[0][0]['ad_title'][:60]} → {[w for w, _ in rejected]}", flush=True)
+            bad.append((lst[0][0]["ad_title"], rejected, bool(best)))
+        if not best:
+            continue            # у базі лишається попередня картка (якщо була); немає — відповідають менеджерки
+        cd, cid, best_n = best
         cd["support"] = f"{best_n}/{len(lst)}"
         cards[k] = save_card(cd, cid) if save else cd
         print(f"[price_agent] card: {cd['ad_title'][:60]} kind={cd['kind']} support={best_n}/{len(lst)}", flush=True)
     print(f"[price_agent] seed_cards: scanned {n} chats, cards={len(cards)}", flush=True)
+    if bad and save:
+        await notify_text(rejected_text(bad))
     return cards
 
 

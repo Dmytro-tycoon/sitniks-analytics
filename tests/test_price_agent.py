@@ -201,3 +201,27 @@ def test_uid_isolated_between_tasks():
         await asyncio.gather(asyncio.create_task(catchup(seen)), asyncio.create_task(tick()))
         return seen
     assert asyncio.run(main()) == [False]
+
+
+def test_pick_card_rejects_other_product(monkeypatch):
+    """21.12: до реклами сироватки не можна зберегти картку крему, навіть якщо вона найчастіша."""
+    import asyncio
+    from src.price_agent import agent as ag
+
+    def card(text, at):
+        return {"ad_title": "Medik8 Liquid Peptides 16.12", "items": [{"text": text}], "kind": "single", "card_at": at}
+
+    async def fake(title, items):
+        return ("Liquid" in items[0]["text"]), items[0]["text"][:10]
+    monkeypatch.setattr(ag, "card_matches", fake)
+    cream, serum = card("Крем Repair 375 грн", "2026-12-17"), card("Liquid Peptides 5000 грн", "2026-12-16")
+    best, rej = asyncio.run(ag.pick_card([(cream, "a"), (cream, "b"), (serum, "c")]))
+    assert best[1] == "c" and len(rej) == 1
+    best, rej = asyncio.run(ag.pick_card([(cream, "a")]))
+    assert best is None and "Medik8" in ag.rejected_text([("Medik8 Liquid Peptides 16.12", rej, False)])
+
+    async def unknown(title, items):
+        return None, ""
+    monkeypatch.setattr(ag, "card_matches", unknown)      # перевірка недоступна — як раніше, найчастіша
+    best, rej = asyncio.run(ag.pick_card([(cream, "a"), (cream, "b"), (serum, "c")]))
+    assert best[2] == 2 and not rej
