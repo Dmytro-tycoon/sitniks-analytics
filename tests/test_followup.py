@@ -122,3 +122,26 @@ def test_offer_texts(monkeypatch):
     assert "725" not in t and "353" not in t
     _, t, v = _compose(["15 мл - 725 грн", "Бажаєте?"], monkeypatch, {})
     assert "кремом з вітаміном К" in t and "розпив 10 мл за 353 грн" in t
+    _, t, v = _compose([face, "Liquid Peptides Medik8 30 мл - 5000 грн", "Бажаєте?"], monkeypatch,
+                       {**n, "Liquid": "сироваткою Liquid Peptides"})      # агент дав не ту картку, менеджерка уточнила
+    assert "сироваткою Liquid Peptides – 30 мл за 5000 грн" in t
+    _, t, v = _compose(["Набір" + PAD + "\nВартість: 4745 грн", "Наборів вже немає в наявності , але можна придбати окремо засоби з набору, надіслати вам?"], monkeypatch, {})
+    assert v == "none" and "4745" not in t
+    _, t, v = _compose([k50, "50 мл.-1865 грн."], monkeypatch, n)       # та сама позиція зі знижкою
+    assert "кремом К" in t or "крем К" in t
+    assert "1865" in t
+    _, t, v = _compose([face, eye, "Крем 50 мл. Крем під очі 30 мл. 4010 грн."], monkeypatch, n)
+    assert v == "two_small"
+
+
+def test_agent_price_chat():
+    """Ціну надіслав агент «Ціна?» — повідомлення без managerName, відрізняємо за sentBy."""
+    def m(mi, text, who):
+        return {**msg(mi, text), "sentBy": who}
+    chat = [m(0, "Яка ціна?", "c"), m(1, "Крем… 15 мл - 765 грн", "shop"), m(1, "Бажаєте спробувати? 🙂", "shop")]
+    assert classify(chat, False, at(5)).reason == "менеджерка не відповідала"
+    assert classify(chat, False, at(5), "c").ok
+    assert not classify(chat + [m(9, "Хочу спробувати", "c")], False, at(5), "c").ok
+    bye = chat + [m(9, "Дякую", "c"), m(10, "Звертайтеся за потреби 😊", "shop")]
+    assert not classify(bye, False, at(5), "c").ok
+    assert not classify(chat + [m(9, "Поки дякую", "c"), m(10, "Добре", "shop")], False, at(5), "c").ok

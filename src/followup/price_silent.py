@@ -57,12 +57,16 @@ OFFER_NONE = "Добрий день! 🌿 {day} ви цікавились {produ
 
 PRICE_Q = re.compile(r"ц[іiи]н|скільки|скiльки|вартіст|вартує|прайс|почому|сколько|стоимост|price", re.I)
 PRICE_A = re.compile(r"\d[\d\s.,]*\s*(грн|₴|uah|гривень)", re.I)
-OTHER_FLOW = re.compile(r"знижк\w*\s+10\s*%|10\s*%\s*знижк|−\s*10\s*%|-\s*10\s*%|реквізит|iban|\bUA\d{10,}|оплат|передоплат|privat24|переказ|карт[ауи] для", re.I)
+OTHER_FLOW = re.compile(r"знижк\w*\s+10\s*%|10\s*%\s*знижк|−\s*10\s*%|-\s*10\s*%|реквізит|iban|\bUA\d{10,}|оплат|передоплат|передплат|privat24|переказ|карт[ауи] для", re.I)
 REFUSAL = re.compile(
-    r"^\s*(ні|нi|нет)\b|не\s+треба|не\s+потрібно|не\s+цікав|подума|дорого|пізніше|після\s+зарплат|не\s+зараз|не\s+на\s+часі",
+    r"^\s*(ні|нi|нет)\b|не\s+треба|не\s+потрібно|не\s+цікав|подума|дорого|пізніше|поки\s+(що\s+)?(дякую|ні)\b|наразі\s+(дякую|ні)\b|після\s+зарплат|не\s+зараз|не\s+на\s+часі",
     re.I,
 )
 AGREED = re.compile(r"^\s*так\b|бажаю|хочу\s+замов|замовля|оформ|беру\b|давайте", re.I)
+
+
+# клієнтка подякувала, ми вже попрощались — не турбуємо
+CLOSED = re.compile(r"^\W*(гаразд\W+)?(звертайтес|звертайтеся|навзаєм|будь\s+ласка\W*$|пишіть,?\s+якщо)", re.I)
 
 
 def mode() -> str:
@@ -79,7 +83,10 @@ def _ts(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-def _is_manager(m: dict) -> bool:
+def _is_manager(m: dict, user_id=None) -> bool:
+    """Наше повідомлення. Агент «Ціна?» пише через API без managerName, тому надійно — sentBy != клієнтка (21.12)."""
+    if user_id and m.get("sentBy"):
+        return m["sentBy"] != user_id
     return bool(m.get("managerName"))
 
 
@@ -92,19 +99,19 @@ class Verdict:
     manager_texts: list = field(default_factory=list)
 
 
-def classify(msgs: list, has_order: bool, now: datetime) -> Verdict:
+def classify(msgs: list, has_order: bool, now: datetime, user_id=None) -> Verdict:
     """Чи підходить чат для дотиску саме зараз. msgs — повідомлення чату (будь-який порядок)."""
     msgs = sorted((m for m in msgs if (m.get("messageScope") or "standard") == "standard"),
                   key=lambda m: m.get("createdAt") or "")
     if has_order:
         return Verdict(False, "має замовлення")
-    cl = [m for m in msgs if not _is_manager(m)]
-    mg = [m for m in msgs if _is_manager(m)]
+    cl = [m for m in msgs if not _is_manager(m, user_id)]
+    mg = [m for m in msgs if _is_manager(m, user_id)]
     if not mg:
         return Verdict(False, "менеджерка не відповідала")
     if not cl:
         return Verdict(False, "клієнтка нічого не писала")
-    if not _is_manager(msgs[-1]):
+    if not _is_manager(msgs[-1], user_id):
         return Verdict(False, "останнє повідомлення від клієнтки")
     if len(cl) > MAX_CLIENT_MSGS:
         return Verdict(False, "довга переписка (консультація)")
@@ -120,6 +127,9 @@ def classify(msgs: list, has_order: bool, now: datetime) -> Verdict:
         return Verdict(False, "відмова / «подумаю»")
     if any(AGREED.search(t) for t in ctexts):
         return Verdict(False, "погодилась — веде менеджерка")
+    if re.search(r"дякую", ctexts[-1], re.I) and "?" not in ctexts[-1] and any(
+            CLOSED.search(m.get("text") or "") for m in mg if m["createdAt"] > cl[-1]["createdAt"]):
+        return Verdict(False, "подякувала й попрощались")
     client_last = _ts(cl[-1]["createdAt"])
     manager_last = _ts(mg[-1]["createdAt"])
     v = Verdict(False, "", client_last, manager_last, mtexts)
@@ -226,6 +236,27 @@ K_PACK = (15.0, 725)
 K_DECANT = (10.0, ("розпив 10 мл", 353))
 
 
+def latest_item(texts: list) -> list:
+    """Після картки дали коротку ціну ІНШОГО засобу («Liquid Peptides 30 мл - 5000 грн») → клієнтку цікавив він,
+    картку до того не беремо. Та сама ціна, що в картці («15 мл - 765 грн»), — це той самий засіб."""
+    from src.followup.silent_mid import VOL_PRICE
+    pairs = lambda t: {(v, re.sub(r"\s", "", p)) for v, _, p in VOL_PRICE.findall(t or "")}
+    last = max((i for i, t in enumerate(texts) if len(t or "") >= 80 and VOL_PRICE.search(t)), default=None)
+    if last is None:
+        return texts
+    known = set().union(*(pairs(t) for t in texts[:last + 1]))
+
+    def other(t):
+        if len(re.findall(r"\d+\s*(?:мл|г)\b", t or "", re.I)) > len(pairs(t)):
+            return False       # «крем 50 мл + крем 30 мл – 4010 грн» — сума за обидва, а не новий засіб
+        return any(not any(v == kv and abs(int(p_) - int(kp)) <= 0.1 * int(kp) for kv, kp in known)
+                   for v, p_ in pairs(t))   # той самий об'єм ±10% — та сама картка зі знижкою
+
+    if any(other(t) for t in texts[last + 1:]):
+        return texts[last + 1:]
+    return texts
+
+
 def small_of(texts: list) -> tuple:
     """→ (найменший об'єм, ціна, скільки різних об'ємів). Дві ціни на один об'єм (зі знижкою) — менша."""
     from src.followup.silent_mid import VOL_PRICE, _unit
@@ -269,8 +300,9 @@ async def compose(texts: list, client_last: datetime, now: datetime) -> tuple:
     from src.followup import silent_mid as sm
 
     day = day_word(client_last, now)
+    texts = latest_item(texts)
     cards = price_cards(texts)
-    short = [t for t in texts if t and len(t) < 80]
+    short = [t for t in texts if t and (len(t) < 80 or (len(t) < 250 and not sm.VOL_PRICE.search(t)))]
     no_vol = any(sm.NO_VOL.search(t) for t in short)
     types = [sm.name_of(c, sm.kind_of(c) or "") for c in cards]
     if len(cards) >= 3:
@@ -289,7 +321,7 @@ async def compose(texts: list, client_last: datetime, now: datetime) -> tuple:
             tpl = {"alt": OFFER_ALT, "two_small": OFFER_TWO_SMALL, "two": OFFER_TWO}[var]
             return None, tpl.format(day=day, a=a, va=va, pa=_n(pa), b=b, vb=vb, pb=_n(pb), total=_n(pa + pb)), var
         return None, OFFER_NONE.format(day=day, product="нашим доглядом"), "none"
-    kit = kit_price(texts) if not cards else None
+    kit = kit_price(texts) if not cards and not any(sm.OOS.search(t) for t in short) else None
     if kit:
         return None, OFFER_KIT.format(day=day, price=_n(kit)), "kit"
     product = await extract_product(cards or texts)
@@ -361,7 +393,7 @@ async def run(now: Optional[datetime] = None, notify: bool = True, dry: bool = F
         for c in chats:
             stats["checked"] += 1
             msgs = await sc.get_chat_messages(c["id"])
-            v = classify(msgs, c["id"] in with_order, now)
+            v = classify(msgs, c["id"] in with_order, now, c.get("userId"))
             stats["reasons"][v.reason] = stats["reasons"].get(v.reason, 0) + 1
             if not v.ok:
                 continue
