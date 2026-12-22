@@ -80,6 +80,9 @@ GIFT_SHIP, GIFT_MASK, GIFT_FROM = 131.0, 190.0, 3000.0
 # Тест (власник 22.12.2026): доставка лишається від 3 000 ₴, маска — від 4 000 ₴ для замовлень з 01.01 по 31.01.2027.
 # Продовжили / згорнули раніше — змінити MASK_TEST_TO.
 MASK_TEST_FROM, MASK_TEST_TO, MASK_TEST_MIN = date(2027, 1, 1), date(2027, 1, 31), 4000.0
+# 23–31.12.2026 замість маски — сироватка Vita Ion Set (від 2 500 ₴) / кушон Bloomveil (від 3 500 ₴) / обидва (від 6 000 ₴).
+# Постачальник дав їх безкоштовно → собівартість 0 (власник 22.12): маску не віднімаємо, рядок подарунка з ціною 0 ₴ теж.
+XMAS_GIFT_FROM, XMAS_GIFT_TO, XMAS_GIFT_SKU = date(2026, 12, 23), date(2026, 12, 31), {"U-39-20", "U-40-15"}
 SITE_GIFTS_FROM, SITE_SHIP_3000_FROM, CHAT_GIFTS_FROM = date(2026, 11, 1), date(2026, 11, 3), date(2026, 11, 28)
 
 
@@ -91,7 +94,11 @@ def gift_cost(o: dict, day: date, is_site: bool):
     ship_from = 2000.0 if is_site and day < SITE_SHIP_3000_FROM else GIFT_FROM
     mask_from = MASK_TEST_MIN if MASK_TEST_FROM <= day <= MASK_TEST_TO else GIFT_FROM
     pickup = not str((o.get("delivery") or {}).get("city") or "").strip()
-    return (GIFT_SHIP if to >= ship_from and not pickup else 0.0), (1 if to >= mask_from else 0)
+    return (GIFT_SHIP if to >= ship_from and not pickup else 0.0), (1 if to >= mask_from and not xmas_gifts(day) else 0)
+
+
+def xmas_gifts(day: date) -> bool:
+    return XMAS_GIFT_FROM <= day <= XMAS_GIFT_TO
 
 
 def _cost_promo() -> dict:
@@ -140,6 +147,8 @@ def fixed_cost(p: dict, day: date) -> float:
             _CF = []
     cost = promo_cost(p, day)
     sku = p.get("sku") or (p.get("productVariation") or {}).get("sku")
+    if sku in XMAS_GIFT_SKU and xmas_gifts(day) and float((p.get("offerPriceDiscount") if p.get("offerPriceDiscount") is not None else p.get("price")) or 0) == 0:
+        return 0.0
     for f in _CF:
         old_new = (f.get("sku") or {}).get(sku)
         if old_new and f["from"] <= day.isoformat() <= f["to"] and abs(cost - float(old_new[0])) < 0.01:
