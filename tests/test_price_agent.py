@@ -240,3 +240,10 @@ def test_combo_card_needs_both_items(monkeypatch):
     mk = lambda items: {"ad_title": "🔥Омолоджувальне комбо🔥 20.10", "items": items, "kind": "combo", "card_at": "1"}
     best, rej = asyncio.run(ag.pick_card([(mk([eye]), "a"), (mk([eye]), "b"), (mk([face, eye]), "c")]))
     assert best[1] == "c" and rej[0][0] == "лише один засіб із комбо"
+
+
+def test_network_is_blocked_in_tests():
+    import socket
+    import pytest
+    with pytest.raises(OSError):
+        socket.create_connection(("api.telegram.org", 443), timeout=1)
