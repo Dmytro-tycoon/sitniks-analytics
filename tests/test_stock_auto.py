@@ -57,3 +57,12 @@ def test_open_jars():
     assert open_jars(0, [(day(1), -20)], 100, 0, d) == (0, 0)
     # цілі перераховані пізніше: відкрита раніше банка вдруге не списується
     assert open_jars(0, [(day(1), -20)], 100, 5, day(2)) == (1, 0)
+
+
+def test_done_dt_pickup_without_completed_at():
+    from src.purchasing.stock_auto import done_dt, iso_dt
+    early, late = "2026-12-24T10:01:44.226Z", "2026-12-26T08:00:00.000Z"
+    assert done_dt({"completedAt": None, "updatedAt": late, "delivery": {"updatedAt": early}}) == iso_dt(early)
+    assert done_dt({"completedAt": late, "updatedAt": early}) == iso_dt(late)
+    assert done_dt({"updatedAt": early, "delivery": None}) == iso_dt(early)
+    assert done_dt({}) is None

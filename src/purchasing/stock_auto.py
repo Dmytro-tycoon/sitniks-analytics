@@ -8,7 +8,7 @@
 Правила:
   • Інвентаризацію рахують ПІСЛЯ відправок дня → продажі й надходження списуються/додаються з НАСТУПНОГО дня.
   • Продано = замовлення Sitniks (не скасовані) з ТТН, створеною після дати інвентаризації (дата — Нова Пошта
-    DateCreated), або самовивіз «Виконано» без ТТН (completedAt).
+    DateCreated), або самовивіз «Виконано» без ТТН (дата — done_dt).
   • Повернення = такі ж відправлення зі статусом НП «відмова / припинено зберігання».
   • Подарунки акції до 31.12.2026 (кушон, Vita Ion-C) беремо з коментаря менеджерки — див. gifts.py.
   • В резерві = відкриті замовлення без ТТН (ще не відправлені).
@@ -88,6 +88,16 @@ def parse_np_dt(s):
 
 def iso_dt(s):
     return datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
+
+
+def done_dt(order):
+    """Коли видали самовивіз. completedAt Sitniks не віддає (28.12: порожній у всіх 2067 замовленнях), тому беремо
+    останню зміну замовлення або доставки — ранішу з двох, щоб пізніша правка коментаря менше зсувала дату."""
+    done = iso_dt(order.get("completedAt"))
+    if done:
+        return done
+    dates = [iso_dt(x) for x in (order.get("updatedAt"), (order.get("delivery") or {}).get("updatedAt")) if x]
+    return min(dates) if dates else None
 
 
 def volume_ml(sku: str, title: str):
@@ -276,7 +286,7 @@ async def compute(rows, receipts, now=None):
         phone = re.sub(r"\D", "", str((o.get("client") or {}).get("phone") or d.get("recipientPhone") or ""))
         if ttn:
             ttn_phone[ttn] = phone[-12:] if phone.startswith("380") else ("38" + phone[-10:] if phone else "")
-        parsed.append((st, ttn, iso_dt(o.get("completedAt")), lines, created_at))
+        parsed.append((st, ttn, done_dt(o), lines, created_at))
     track = await np_dates(ttn_phone) if ttn_phone else {}
     events = defaultdict(list)  # розпив зі спільних банок: (дата, ±мл)
     fresh = now - timedelta(days=RESERVE_DAYS)
