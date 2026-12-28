@@ -10,6 +10,7 @@
   • Продано = замовлення Sitniks (не скасовані) з ТТН, створеною після дати інвентаризації (дата — Нова Пошта
     DateCreated), або самовивіз «Виконано» без ТТН (completedAt).
   • Повернення = такі ж відправлення зі статусом НП «відмова / припинено зберігання».
+  • Подарунки акції до 31.12.2026 (кушон, Vita Ion-C) беремо з коментаря менеджерки — див. gifts.py.
   • В резерві = відкриті замовлення без ТТН (ще не відправлені).
   • Розпив (тип «розпив») рахуємо в мл: обʼєм з назви товару («Обʼєм - 20» / «, 20 мл») або з кінця SKU;
     пакування — у штуках за точним SKU.
@@ -31,6 +32,7 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
 from src.config import settings
+from src.purchasing.gifts import order_gifts
 from src.novaposhta.client import NovaPooshtaClient
 from src.sitniks.client import SitniksClient
 
@@ -247,6 +249,7 @@ async def compute(rows, receipts, now=None):
             pass
     ttn_phone = {}
     parsed = []
+    gifts_n = defaultdict(int)
     for o in orders:
         st = ((o.get("status") or {}).get("title") if isinstance(o.get("status"), dict) else o.get("status")) or ""
         st = st.strip()
@@ -261,6 +264,11 @@ async def compute(rows, receipts, now=None):
             m = imap.resolve(sku, title)
             if m:
                 lines.append((m[0], m[1] * q))
+        created_at = iso_dt(o.get("createdAt"))
+        for code in order_gifts(o, created_at.astimezone(KYIV).date() if created_at else None):
+            if code in res:  # подарунок лише в коментарі, рядка в замовленні немає
+                lines.append((code, 1.0))
+                gifts_n[code] += 1
         if not lines:
             continue
         d = o.get("delivery") or {}
@@ -268,7 +276,7 @@ async def compute(rows, receipts, now=None):
         phone = re.sub(r"\D", "", str((o.get("client") or {}).get("phone") or d.get("recipientPhone") or ""))
         if ttn:
             ttn_phone[ttn] = phone[-12:] if phone.startswith("380") else ("38" + phone[-10:] if phone else "")
-        parsed.append((st, ttn, iso_dt(o.get("completedAt")), lines, iso_dt(o.get("createdAt"))))
+        parsed.append((st, ttn, iso_dt(o.get("completedAt")), lines, created_at))
     track = await np_dates(ttn_phone) if ttn_phone else {}
     events = defaultdict(list)  # розпив зі спільних банок: (дата, ±мл)
     fresh = now - timedelta(days=RESERVE_DAYS)
@@ -305,6 +313,8 @@ async def compute(rows, receipts, now=None):
         p = res[pack]
         opened, taken = open_jars(inv[dec], ev, vol, inv[pack] + p["in"] - p["sold"] + p["ret"], inv_dt[pack])
         res[dec]["open"], p["open"] = opened * vol, -taken
+    if gifts_n:
+        print("[stock_auto] подарунки з коментарів:", dict(gifts_n), flush=True)
     if imap.unknown:
         print("[stock_auto] невідомі SKU (не враховано):", dict(imap.unknown), flush=True)
     return res, active, len(orders), len(ttn_phone), sum(1 for t in ttn_phone if t not in track)
