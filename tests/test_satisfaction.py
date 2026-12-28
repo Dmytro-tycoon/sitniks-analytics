@@ -86,3 +86,27 @@ def test_channel():
     t = lambda title, c="": channel({"salesChannel": {"title": title} if title else None, "managerComment": c})
     assert t("skin.one.ua Tik-Tok") == t(None) == "ig" and t("Анастасія Ємець - косметолог-естетист") == "fb" and t("SKIN.ONE Viber") == "site"
     assert t(None, "Сайт skin-one.com.ua Реклама: google / cpc") == "site" and t("skin.one.ua Tik-Tok", "Сайт skin-one.com.ua Реклама: instagram / bio") == "ig"
+
+
+def test_network_failure_is_retried(monkeypatch):
+    import asyncio
+    import httpx
+    import pytest
+    from src.satisfaction import daily as d
+    monkeypatch.setattr(d, "RETRY_WAIT", (0, 0))
+    calls = []
+
+    async def flaky(sc, today):
+        calls.append(1)
+        if len(calls) < 3:
+            raise httpx.ConnectTimeout("")
+        return ["ok"]
+    assert asyncio.run(d._with_retry(flaky, None, None)) == ["ok"] and len(calls) == 3
+
+    async def broken(sc, today):
+        calls.append(1)
+        raise KeyError("x")
+    calls.clear()
+    with pytest.raises(KeyError):
+        asyncio.run(d._with_retry(broken, None, None))
+    assert len(calls) == 1

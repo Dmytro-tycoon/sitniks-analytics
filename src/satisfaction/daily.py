@@ -26,6 +26,7 @@ from dateutil.parser import isoparse
 
 KYIV = pytz.timezone("Europe/Kiev")
 PAUSE = 0.5
+RETRY_WAIT = (60, 300)  # 28.12: одна хвилинна втрата зв'язку о 03:00 зірвала розділ «доставка» → ще 2 спроби
 TARGETS = {"repeat90": 0.20, "reply15": 0.95, "conv_ig": 0.13, "conv_fb": 0.055, "ttn_next_day": 0.70,
            "care_good": 0.88, "refusal": 0.015}  # цілі власника 17.12.2026; to_branch — медіана 2 дні, автоповідомлень ≤3
 LAG = {"repeat30": 31, "repeat60": 61, "repeat90": 91, "reply": 1, "conv": 8, "ttn": 6, "branch": 11, "refusal": 21,
@@ -488,6 +489,18 @@ async def nightly() -> None:
             await run(d, only={name})
 
 
+async def _with_retry(fn, sc, today: date) -> list:
+    """Збій мережі (таймаут, обрив) — повторити через 1 і 5 хв; інші помилки — одразу назовні."""
+    import httpx
+    for wait in RETRY_WAIT:
+        try:
+            return await fn(sc, today)
+        except httpx.TransportError as e:
+            print(f"[satisfaction] {fn.__name__}: {type(e).__name__}, повтор через {wait} с", flush=True)
+            await asyncio.sleep(wait)
+    return await fn(sc, today)
+
+
 async def run(today: Optional[date] = None, dry: bool = False, only: Optional[set] = None) -> list:
     """Кожен показник окремо: збій одного не зупиняє решту, про збій пишемо в «Чернетки»."""
     from src.sitniks.client import SitniksClient
@@ -498,7 +511,7 @@ async def run(today: Optional[date] = None, dry: bool = False, only: Optional[se
             if only and name not in only:
                 continue
             try:
-                rows = await fn(sc, today)
+                rows = await _with_retry(fn, sc, today)
                 if not dry and rows:
                     from src.database.supabase_client import get_client
                     get_client().table("satisfaction_daily").upsert(rows, on_conflict="day,metric").execute()
@@ -511,7 +524,8 @@ async def run(today: Optional[date] = None, dry: bool = False, only: Optional[se
         await sc.close()
     if errors and not dry:
         from src.followup.after_delivery import notify_text
-        await notify_text("⚠️ Задоволеність клієнток: не порахувались — " + ", ".join(errors))
+        await notify_text("⚠️ Задоволеність клієнток: не порахувались — " + ", ".join(errors)
+                          + ". Спробую ще раз наступної ночі.")
     return out
 
 
