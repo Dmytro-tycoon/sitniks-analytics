@@ -182,3 +182,14 @@ def test_by_channel():
 def test_parse_ads_month():
     v = [["Статті", "Усього", "", "Січень 2026", "", "Лютий 2026"], ["Інтернет-реклама", -300, "", -100, .2, -200.5]]
     assert D.parse_ads_month(v) == {"2026-01": 100, "2026-02": 200.5} and D.parse_ads_month([]) == {}
+
+
+def test_regulars_charts():
+    from src.dashboard.charts import regulars
+    m = [{"m": f"{y}-{k:02}", "rep": 10 * k, "reg": 100 + k, "first": 5, "back": 2, "lost": 6, "g": [50, 40, 10 + k], "s": [5 * k, 3 * k, 2 * k]} for y in (2025, 2026) for k in range(1, 13)]
+    assert regulars(None) == "" and regulars({"day": date(2025, 1, 5), "months": m[:1]}) == ""
+    h = regulars({"day": date(2026, 12, 27), "months": m})
+    assert h.count("<svg") == h.count("</svg>") == 10 and "листопад" in h and "(по 27.12)" in h and "<script" not in h
+    assert "грудень, рік" in regulars({"day": date(2026, 12, 31), "months": m}).replace("покупок, ", "")
+    p = render(D.build(days(date(2026, 11, 1), 46), [], CFG, date(2026, 12, 17), regulars={"day": date(2026, 12, 16), "months": m}))
+    assert "Прийшли і відпали" in p and p.count("<section") == p.count("</section>")

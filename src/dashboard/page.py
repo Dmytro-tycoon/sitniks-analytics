@@ -5,6 +5,7 @@ import re
 from datetime import timedelta
 from html import escape as e
 
+from src.dashboard.charts import CSS as CHART_CSS, regulars
 from src.dashboard.data import FIRST_MIN, NEW_EDGE, NEW_GOOD, REPEAT_GOAL, actions, grade, ratio
 
 MON = ("січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня", "вересня", "жовтня", "листопада", "грудня")
@@ -232,7 +233,7 @@ def render(x: dict, note: str = "") -> str:
             ("Борг за кредитами", money(x["debt"]["total"]), "0 ₴", "немає", debt_d, "warn")])
     warn = note or (f"Ранковий звіт ще не зроблено: показано дані за {dm(D)}." if x["late"] else "")
     return f"""<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#cbdcc9">
-<title>SKIN.ONE: {dm(D)}</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&display=swap"><style>{CSS}</style></head><body><div class="wrap">
+<title>SKIN.ONE: {dm(D)}</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&display=swap"><style>{CSS}{CHART_CSS}</style></head><body><div class="wrap">
 {f'<p class="note">{e(warn)}</p>' if warn else ''}
 <div class="top"><section class="left"><p>Дані за {dm(D)}</p><h1>{h1}</h1><p style="font-size:18px">{verdict}</p>{bar}
 <dl><div><dt>Оборот, {month}</dt><dd>{money(now['to'])}</dd></div><div><dt>Маржа</dt><dd>{money(now['m'])}</dd></div><div><dt>Реклама</dt><dd>{money(now['ad'])}</dd></div><div><dt>Друга покупка за 90 днів</dt><dd>{pct(val('repeat90'))}, ціль 20%</dd></div></dl>
@@ -240,7 +241,7 @@ def render(x: dict, note: str = "") -> str:
 <main class="right"><section><h3>За {dm(D)}</h3><div class="big">{big}</div></section><section><h3>Що зробити сьогодні</h3><ol>{acts}</ol></section>
 {'<section><h3>Усе добре</h3><div class="chips">' + ''.join(chip('ok', t) for t in good) + '</div></section>' if good else ''}</main></div>
 <section class="sec"><div class="row"><h2>Важелі росту</h2><p class="mut">Більше локомотивів і бюджету за доброї окупності = більший оборот</p></div><div class="cards">{growth(x)}</div></section>
-<section class="sec"><div class="row"><h2>Постійні клієнтки</h2><p class="mut">Чи повертаються вони і чи вигідно залучати нових</p></div><div class="cards">{loyal(x)}</div></section>
+<section class="sec"><div class="row"><h2>Постійні клієнтки</h2><p class="mut">Чи повертаються вони і чи вигідно залучати нових</p></div><div class="cards">{regulars(x["regulars"])}{loyal(x)}</div></section>
 <section class="sec"><div class="row"><h2>Що впливає на прибуток</h2><p class="mut">{month}</p></div><div class="cards">{cards}</div></section>
 <section class="sec"><div class="row"><h2>Усі показники</h2><p class="mut">«Було» для грошей і реклами – {prev}, для клієнток – попередній такий самий період</p></div>{tables}</section>
 <footer>Прибуток – прогноз за темпом місяця мінус середні витрати з P&amp;L. Точна цифра буде після закриття місяця.</footer></div></body></html>"""

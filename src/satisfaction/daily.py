@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import sys
@@ -30,7 +31,7 @@ RETRY_WAIT = (60, 300)  # 28.12: одна хвилинна втрата зв'я�
 TARGETS = {"repeat90": 0.20, "reply15": 0.95, "conv_ig": 0.13, "conv_fb": 0.055, "ttn_next_day": 0.70,
            "care_good": 0.88, "refusal": 0.015}  # цілі власника 17.12.2026; to_branch — медіана 2 дні, автоповідомлень ≤3
 LAG = {"repeat30": 31, "repeat60": 61, "repeat90": 91, "reply": 1, "conv": 8, "ttn": 6, "branch": 11, "refusal": 21,
-       "care": 4, "auto": 1, "base": 8, "direct": 2, "products": 2}
+       "care": 4, "auto": 1, "base": 8, "direct": 2, "products": 2, "regulars": 1}
 BAD = {"Відмінено", "Відмовилась", "Не було в наявності", "Не підтверджено", "Новий"}
 STAFF = ("кокшаров", "тумаш", "чернявськ", "кириченк")
 SITE_MARK = "Сайт skin-one.com.ua"  # коментар замовлення із сайту (як у scripts/face_channels.py)
@@ -115,6 +116,60 @@ def cohort_rows(day: date, clients: list, days: int = 90) -> list:
     rows = [row(day, f"ltv{days}{k}", round(total[k]), new[k]) for k in ("", *("_" + c for c in CHANNELS))]
     rows += [row(day, f"repeat{days}_{c}", rep["_" + c], new["_" + c]) for c in CHANNELS]
     return rows + ([row(day, "first90", 0, new[""], first)] if days == 90 else [])
+
+
+REG_DAYS, REG_WINDOW = 90, 45  # постійна: 2+ покупки й остання ≤90 днів тому; щоночі перечитуємо 45 днів замовлень
+REG_EPOCH, REG_FROM = date(2024, 1, 1), (2024, 8)  # перші продажі в CRM — кінець липня 2024
+BUYERS_DAY = date(2024, 8, 1)  # службовий рядок buyers завжди з цією датою
+
+
+def regular_months(buys: dict, end: date) -> list:
+    """{клієнтка: [номери днів покупок від REG_EPOCH]} → рядок на кожен місяць по день `end` (останній може бути неповний).
+    rep — повторні покупки (кілька замовлень за день = одна), reg — постійні на кінець місяця, first — стали постійними,
+    back — повернулись після паузи, lost — відпали; g / s — постійні / повторні покупки за глибиною: 2, 3–4, 5+."""
+    out, prev, ever, (y, m), stop = [], set(), set(), REG_FROM, (end - REG_EPOCH).days
+    buys = {k: sorted({d for d in v if d <= stop}) for k, v in buys.items()}
+    deep = lambda n: 0 if n == 2 else 1 if n < 5 else 2
+    while date(y, m, 1) <= end:
+        nxt = date(y + (m == 12), m % 12 + 1, 1)
+        a, b = (date(y, m, 1) - REG_EPOCH).days, min((nxt - REG_EPOCH).days - 1, stop)
+        cur, g, s = set(), [0, 0, 0], [0, 0, 0]
+        for k, v in buys.items():
+            n = 0
+            for d in v:
+                if d > b:
+                    break
+                n += 1
+                if n > 1 and d >= a:
+                    s[deep(n)] += 1
+            if n > 1 and b - v[n - 1] <= REG_DAYS:
+                cur.add(k)
+                g[deep(n)] += 1
+        new = cur - prev
+        out.append({"m": f"{y}-{m:02}", "rep": sum(s), "reg": len(cur), "first": len(new - ever), "back": len(new & ever),
+                    "lost": len(prev - cur), "g": g, "s": s})
+        prev, ever, (y, m) = cur, ever | cur, (nxt.year, nxt.month)
+    return out
+
+
+def buyer_key(phone: str, salt: str) -> str:
+    """Телефон у базу показників не пишемо — лише короткий відбиток."""
+    return hashlib.sha256(f"{salt}:{phone}".encode()).hexdigest()[:12]
+
+
+def merge_buyers(state: dict, orders: list, since: date) -> dict:
+    """Історія до `since` лишається, дні від `since` беремо заново із замовлень (так враховуються пізні скасування)."""
+    a = (since - REG_EPOCH).days
+    old = sum(d >= a for v in state["c"].values() for d in v)
+    out = {k: set(d for d in v if d < a) for k, v in state["c"].items()}
+    for o in orders:
+        ph = phone9((o.get("client") or {}).get("phone"))
+        if ph and is_sale(o):
+            out.setdefault(buyer_key(ph, state["salt"]), set()).add((kyiv(o["createdAt"]).date() - REG_EPOCH).days)
+    new = sum(d >= a for v in out.values() for d in v)
+    if new < 0.7 * old:
+        raise RuntimeError(f"постійні клієнтки: покупок за вікно {new} замість {old} — схоже на неповну відповідь Sitniks")
+    return {"salt": state["salt"], "c": {k: sorted(v) for k, v in out.items() if v}}
 
 
 def first_reply_min(msgs: list, uid) -> Optional[tuple]:
@@ -304,6 +359,22 @@ async def m_products(sc, today: date) -> list:
     return [row(day, "products", len(orders), len(orders), product_day(orders))]
 
 
+async def m_regulars(sc, today: date) -> list:
+    """Повторні покупки й постійні клієнтки по місяцях з 08.2024 (графіки дашборда, власник 28.12.2026).
+    buyers — службовий рядок з днями покупок кожної клієнтки; regulars — готові місяці станом на день."""
+    from src.database.supabase_client import get_client
+    day = today - timedelta(days=LAG["regulars"])
+    got = (get_client().table("satisfaction_daily").select("vals").eq("metric", "buyers").eq("day", BUYERS_DAY.isoformat())
+           .execute().data or [])
+    if not got:
+        raise RuntimeError("немає рядка buyers — спершу заповнити історію")
+    since, until = day - timedelta(days=REG_WINDOW - 1), max(day, datetime.now(KYIV).date() - timedelta(days=1))
+    orders = await sc.get_orders_exact(bounds(since)[0], bounds(until)[1])
+    state = merge_buyers(got[0]["vals"], orders, since)
+    months = await asyncio.to_thread(regular_months, state["c"], day)
+    return [row(BUYERS_DAY, "buyers", len(state["c"]), 0, state), row(day, "regulars", months[-1]["reg"], 0, months)]
+
+
 async def m_repeat(sc, today: date) -> list:
     """Головний показник: перша покупка в день когорти → нова покупка за 30/60/90 днів.
     Розрізи: кількість засобів у першому замовленні; repeatN_asked / _control — A/B «Як вам догляд?»."""
@@ -462,10 +533,10 @@ async def m_auto(sc, today: date) -> list:
     return [row(day, "auto_over3", sum(v > 3 for v in n.values()), len(n), [max(n.values(), default=0)])]
 
 
-METRICS = {"repeat": m_repeat, "base": m_base, "delivery": m_delivery, "conv": m_conv, "reply": m_reply, "care": m_care, "auto": m_auto, "direct": m_direct, "products": m_products}
+METRICS = {"repeat": m_repeat, "base": m_base, "delivery": m_delivery, "conv": m_conv, "reply": m_reply, "care": m_care, "auto": m_auto, "direct": m_direct, "products": m_products, "regulars": m_regulars}
 # показник, за яким видно, що розділ за ніч пораховано: (metric, LAG)
 MARK = {"repeat": ("repeat90", "repeat90"), "base": ("new_clients", "base"), "delivery": ("refusal", "refusal"), "conv": ("conv_ig", "conv"),
-        "reply": ("reply15", "reply"), "care": ("care_reply", "care"), "auto": ("auto_over3", "auto"), "direct": ("direct_new", "direct"), "products": ("products", "products")}
+        "reply": ("reply15", "reply"), "care": ("care_reply", "care"), "auto": ("auto_over3", "auto"), "direct": ("direct_new", "direct"), "products": ("products", "products"), "regulars": ("regulars", "regulars")}
 CATCH_UP_DAYS, CATCH_UP_PER_NIGHT = 7, 2
 
 

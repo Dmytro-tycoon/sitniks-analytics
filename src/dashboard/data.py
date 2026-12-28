@@ -110,7 +110,7 @@ def grade(v, good, edge, higher=True) -> str:
 
 
 def build(days: dict, sat: list, cfg: dict, today: date, products: Optional[list] = None,
-          cohorts: Optional[list] = None, ads_month: Optional[dict] = None) -> dict:
+          cohorts: Optional[list] = None, ads_month: Optional[dict] = None, regulars: Optional[dict] = None) -> dict:
     ready = [d for d, v in days.items() if d < today and v["all"]["to"] > 0 and v["all"]["ad"] > 0]
     if not ready:
         raise RuntimeError("у РНП немає жодного повного дня")
@@ -137,7 +137,7 @@ def build(days: dict, sat: list, cfg: dict, today: date, products: Optional[list
             "forecast": forecast(now, md, cfg["model"]), "debt": cfg["debt"],
             "for_debt": for_debt(total(days, D - timedelta(days=6), D), cfg["debt_model"]),
             "late": (today - D).days > 1, "budget": budget(days, D), "loco": locomotives(products or []), "growth": cfg.get("growth") or {},
-            "repeat": repeat_orders(days, D), "client": new_client(cohorts or [], ads_month or {}), "channels": by_channel(cohorts or [], days), "first_products": first_products(cohorts or [])}
+            "repeat": repeat_orders(days, D), "client": new_client(cohorts or [], ads_month or {}), "channels": by_channel(cohorts or [], days), "first_products": first_products(cohorts or []), "regulars": regulars}
 
 
 def actions(x: dict) -> list:
@@ -390,6 +390,14 @@ def fetch_products(today: date) -> list:
             .gte("day", (today - timedelta(days=100)).isoformat()).order("day").limit(200).execute().data or [])
 
 
+def fetch_regulars() -> Optional[dict]:
+    """Останній готовий рядок regulars: {"day": дата, "months": [...]}."""
+    from src.database.supabase_client import get_client
+    r = (get_client().table("satisfaction_daily").select("day,vals").eq("metric", "regulars").order("day", desc=True).limit(1)
+         .execute().data or [])
+    return {"day": date.fromisoformat(r[0]["day"]), "months": r[0]["vals"]} if r else None
+
+
 def fetch(today: Optional[date] = None) -> dict:
     from src.database.supabase_client import get_client
     from src.sheets.client import SHEET_NAMES, SheetsClient
@@ -416,4 +424,4 @@ def fetch(today: Optional[date] = None) -> dict:
         i += 1000
         if len(part) < 1000:
             break
-    return build(days, sat, cfg, today, fetch_products(today), fetch_cohorts(today), fetch_ads_month(svc, cfg))
+    return build(days, sat, cfg, today, fetch_products(today), fetch_cohorts(today), fetch_ads_month(svc, cfg), fetch_regulars())

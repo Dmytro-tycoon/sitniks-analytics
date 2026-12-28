@@ -110,3 +110,30 @@ def test_network_failure_is_retried(monkeypatch):
     with pytest.raises(KeyError):
         asyncio.run(d._with_retry(broken, None, None))
     assert len(calls) == 1
+
+
+def test_regular_months():
+    from src.satisfaction.daily import REG_EPOCH, regular_months
+    n = lambda *a: (date(*a) - REG_EPOCH).days
+    r = regular_months({"a": [n(2024, 8, 5), n(2024, 9, 5), n(2025, 2, 10)], "b": [n(2024, 8, 1), n(2024, 8, 1)], "c": [n(2024, 8, 1), n(2025, 3, 9)]}, date(2025, 2, 15))
+    m = {x["m"]: x for x in r}
+    assert list(m)[0] == "2024-08" and list(m)[-1] == "2025-02" and len(r) == 7
+    assert (m["2024-09"]["rep"], m["2024-09"]["reg"], m["2024-09"]["first"]) == (1, 1, 1)
+    assert m["2024-11"]["reg"] == 1 and (m["2024-12"]["lost"], m["2024-12"]["reg"]) == (1, 0)
+    assert (m["2025-02"]["back"], m["2025-02"]["first"], m["2025-02"]["g"], m["2025-02"]["s"]) == (1, 0, [0, 1, 0], [0, 1, 0])
+    for p, x in zip(r, r[1:]):
+        assert p["reg"] + x["first"] + x["back"] - x["lost"] == x["reg"] == sum(x["g"]) and x["rep"] == sum(x["s"])
+
+
+def test_merge_buyers():
+    import pytest
+
+    from src.satisfaction.daily import REG_EPOCH, buyer_key, merge_buyers
+    n = lambda *a: (date(*a) - REG_EPOCH).days
+    o = lambda at, st="Виконано": {**order(at, st), "client": {"fullname": "Іванна", "phone": "+380671112233"}}
+    k = buyer_key("671112233", "s")
+    st = {"salt": "s", "c": {k: [n(2026, 1, 5), n(2026, 12, 3)]}}
+    got = merge_buyers(st, [o("2026-12-10T10:00:00Z"), o("2026-12-03T10:00:00Z", "Відмінено")], date(2026, 12, 1))
+    assert got["c"] == {k: [n(2026, 1, 5), n(2026, 12, 10)]} and "671112233" not in str(got)
+    with pytest.raises(RuntimeError):
+        merge_buyers(st, [], date(2026, 12, 1))
