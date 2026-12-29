@@ -1,4 +1,4 @@
-"""Розподіл НОВИХ чатів за графіком змін (погоджено з власником 29.12.2026).
+"""Розподіл чатів за графіком змін (погоджено з власником 29.12.2026).
 
 - Канали з вхідним потоком: Instagram, Facebook, два Telegram-боти. Viber і Telegram «SKIN. ONE» —
   вихідні (менеджерки пишуть самі), їх не чіпаємо.
@@ -6,7 +6,11 @@
 - Черга (уточнення власника 29.12): чат має бути в тієї на зміні, чия зараз черга, — у кого сьогодні менше нових
   чатів цього каналу (рівно — у кого менше разом; знову рівно — черга будь-чия, лишаємо як є). Якщо Sitniks віддав
   його тій, хто не на зміні, або на зміні, але поза чергою, — передаємо.
-- Не чіпаємо: старі чати; чати, де жива менеджерка вже відповіла (але вони йдуть у чергу); чати, які хтось віддав не-менеджерці
+- Давні клієнтки (власник 29.12): чат створено раніше, клієнтка сьогодні написала. Її менеджерка на зміні — чат
+  лишається в неї навіть поза чергою; вихідна — передаємо тій, чия черга, і там він і залишається (менеджерка, яка
+  спілкувалась останньою). У чергу йде +1, лише якщо клієнтка повернулась після доби тиші (RETURN_H);
+  продовження вчорашньої розмови в черзі не рахуємо. Раз на день на чат, за першим повідомленням.
+- Не чіпаємо: чати, де жива менеджерка сьогодні вже відповіла (нові при цьому йдуть у чергу); чати, які хтось віддав не-менеджерці
   (власник, пакування…); чати, які вже розглянули раз (ручну передачу людиною бот не перебиває).
 - Графік — таблиця Supabase chat_shifts (день → імена), змінюється без деплою. Немає графіка на день — нічого
   не робимо й попереджаємо власника.
@@ -26,6 +30,8 @@ import pytz
 KYIV = pytz.timezone("Europe/Kiev")
 HOURS = (time(7, 0), time(23, 0))
 POLL_SEC = 20         # щоб передати раніше, ніж менеджерка поза чергою почне відповідати
+RETURN_H = 24        # тиша в чаті, після якої давня клієнтка рахується в черзі
+OLD_PER_TICK = 3     # давніх чатів за прохід (кожен — запит повідомлень; ліміт Sitniks спільний з агентами)
 WINDOW_MIN = 20       # звичайний прохід; перший прохід дня або після рестарту — від 23:00 учора
 
 # id — з GET /managers (assignedManagerId усередині чату — ІНШИЙ номер, PUT його відхиляє)
@@ -63,6 +69,20 @@ def decide(assigned: Optional[str], on_shift: list, counts: Counter, channel: st
     return ("keep", who) if who in turn else ("move", turn[0])
 
 
+def old_state(msgs: list, user_id: str, start: datetime, full_page: bool) -> tuple:
+    """(клієнтка писала з початку зміни, повернулась після доби тиші, менеджерка сьогодні вже відповіла)."""
+    from src.price_agent.agent import _ts, is_human_mgr
+    msgs = sorted(msgs, key=lambda m: m["createdAt"])
+    today = [m for m in msgs if _ts(m["createdAt"]) >= start]
+    first = next((m for m in today if m.get("sentBy") == user_id), None)
+    if not first:
+        return False, False, False
+    prev = [m for m in msgs if m["createdAt"] < first["createdAt"]]
+    # попередніх на сторінці немає, а вона повна — розмова жвава, це продовження
+    back = (_ts(first["createdAt"]) - _ts(prev[-1]["createdAt"]) >= timedelta(hours=RETURN_H)) if prev else not full_page
+    return True, back, any(is_human_mgr(m) for m in today)
+
+
 # ---------- Supabase ----------
 
 def _db():
@@ -82,7 +102,7 @@ def load_shift(day: date) -> list:
 def load_log(day: date, m: str) -> list:
     out, step = [], 1000
     while True:
-        b = (_db().table("chat_assign_log").select("chat_id,channel,from_manager,to_manager,action")
+        b = (_db().table("chat_assign_log").select("chat_id,channel,from_manager,to_manager,action,kind,counted")
              .eq("day", day.isoformat()).eq("mode", m).order("chat_id")
              .range(len(out), len(out) + step - 1).execute().data or [])
         out += b
@@ -91,7 +111,7 @@ def load_log(day: date, m: str) -> list:
 
 
 def log_row(row: dict):
-    _db().table("chat_assign_log").upsert(row, on_conflict="chat_id,mode").execute()
+    _db().table("chat_assign_log").upsert(row, on_conflict="chat_id,mode,day").execute()
 
 
 # ---------- Sitniks ----------
@@ -118,6 +138,9 @@ class Assigner:
         self.done: set = set()
         self.counts: Counter = Counter()
         self.full_scan = True
+        self.pending: dict = {}            # давні чати з новою активністю, ще не розглянуті
+        self.seen: dict = {}               # chat_id → lastMessageCreatedAt, який уже перевірили
+        self.old_since: Optional[datetime] = None
         self.fails: Counter = Counter()
         self.warned: set = set()
 
@@ -132,8 +155,10 @@ class Assigner:
         rows = load_log(day, self.mode)
         self.day, self.full_scan = day, True
         self.done = {r["chat_id"] for r in rows}
-        self.counts = Counter((r["to_manager"], r["channel"]) for r in rows if r["to_manager"])
+        self.counts = Counter((r["to_manager"], r["channel"]) for r in rows
+                              if r["to_manager"] and r["counted"])
         self.fails.clear()
+        self.pending, self.seen, self.old_since = {}, {}, None
 
     async def tick(self, sc, now: datetime):
         day = now.astimezone(KYIV).date()
@@ -152,17 +177,62 @@ class Assigner:
             ch = SOURCES.get(c.get("initialSource"))
             if not ch or c["id"] in self.done:
                 continue
-            try:
-                await self.handle(sc, c, ch, on_shift, day)
-            except Exception as e:  # noqa: BLE001
-                ok = False
-                self.fails[c["id"]] += 1
-                print(f"[chat_assign] {c['id']} failed: {e}", flush=True)
-                if self.fails[c["id"]] >= 3:      # три спроби — далі не мучимо, кажемо власнику
-                    self.done.add(c["id"])
-                    from src.price_agent.agent import sitniks_link
-                    await self.warn(("chat", c["id"]), f"чат не передано ({str(e)[:120]})\n🔗 {sitniks_link(c['id'])}")
+            ok &= await self.guard(self.handle(sc, c, ch, on_shift, day), c["id"])
         self.full_scan = not ok     # невдалі чати могли вийти з 20-хв вікна — наступний прохід знову повний
+        await self.tick_old(sc, now, on_shift, day)
+
+    async def guard(self, coro, cid: str) -> bool:
+        try:
+            await coro
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.fails[cid] += 1
+            print(f"[chat_assign] {cid} failed: {e}", flush=True)
+            if self.fails[cid] >= 3:      # три спроби — далі не мучимо, кажемо власнику
+                self.done.add(cid)
+                from src.price_agent.agent import sitniks_link
+                await self.warn(("chat", cid), f"чат не передано ({str(e)[:120]})\n🔗 {sitniks_link(cid)}")
+            return False
+
+    async def tick_old(self, sc, now: datetime, on_shift: list, day: date):
+        """Давні клієнтки: новим чатам не заважає — не більше OLD_PER_TICK за прохід, решта чекає наступного."""
+        night = night_start(now)
+        since = max(night, self.old_since - timedelta(minutes=2)) if self.old_since else night
+        chats = await sc.get_all_chats(since, now + timedelta(minutes=1))
+        self.old_since = now
+        for c in chats:
+            if (c.get("initialSource") in SOURCES and c["id"] not in self.done
+                    and datetime.fromisoformat(c["createdAt"].replace("Z", "+00:00")) < night
+                    and self.seen.get(c["id"]) != c.get("lastMessageCreatedAt")):
+                self.pending[c["id"]] = c
+        for cid in sorted(self.pending, key=lambda x: self.pending[x].get("lastMessageCreatedAt") or "")[:OLD_PER_TICK]:
+            c = self.pending[cid]
+            if await self.guard(self.handle_old(sc, c, SOURCES[c["initialSource"]], on_shift, day, night), cid) or cid in self.done:
+                self.pending.pop(cid, None)
+
+    async def handle_old(self, sc, c: dict, channel: str, on_shift: list, day: date, night: datetime):
+        d = await sc._get_with_retry(f"{sc.base_url}/chats/{c['id']}/messages", params={"limit": 50, "skip": 0})
+        msgs = d.get("data") or []
+        wrote, back, answered = old_state(msgs, c.get("userId"), night, len(msgs) >= 50)
+        if not wrote:                     # писали лише ми — чекаємо на клієнтку
+            self.seen[c["id"]] = c.get("lastMessageCreatedAt")
+            return
+        before = (c.get("assignedManagerName") or "").strip() or None
+        if ACCOUNTS.get(before) not in on_shift:
+            # перед передачею беремо свіжу відповідальну: чат міг почекати, а людина — вже передати його
+            before = ((await sc.get_chat(c["id"])).get("assignedManagerName") or "").strip() or None
+        who = ACCOUNTS.get(before)
+        if who in on_shift:
+            action = "keep"
+        elif before and not who:
+            action = "foreign"
+        elif answered:
+            action = "answered"
+        else:
+            action, who = "move", decide(None, on_shift, self.counts, channel)[1]
+            if self.mode == "live":
+                await assign(sc, c["id"], who)
+        await self.record(c, channel, day, before, who, action, "old", bool(who) and back and who in on_shift)
 
     async def handle(self, sc, c: dict, channel: str, on_shift: list, day: date):
         before = (c.get("assignedManagerName") or "").strip() or None
@@ -173,14 +243,17 @@ class Assigner:
                 action, who = "answered", ACCOUNTS.get(before)
             elif self.mode == "live":
                 await assign(sc, c["id"], who)
+        await self.record(c, channel, day, before, who, action, "new", bool(who))
+
+    async def record(self, c, channel, day, before, who, action, kind, counted):
         self.done.add(c["id"])
-        if who:
+        if counted:
             self.counts[(who, channel)] += 1
         log_row({"chat_id": c["id"], "mode": self.mode, "day": day.isoformat(), "channel": channel,
-                 "from_manager": before, "to_manager": who, "action": action,
+                 "from_manager": before, "to_manager": who, "action": action, "kind": kind, "counted": counted,
                  "chat_created_at": c.get("createdAt")})
         if action == "move":
-            print(f"[chat_assign] {self.mode} {c['id']} {channel}: {before or '—'} → {who}", flush=True)
+            print(f"[chat_assign] {self.mode} {kind} {c['id']} {channel}: {before or '—'} → {who}", flush=True)
 
 
 async def run_loop():
@@ -212,18 +285,26 @@ async def run_loop():
 # ---------- звіт дня ----------
 
 def report_text(day: date, m: str, on_shift: list, rows: list, next_shift: list) -> str:
-    head = "📨 Розподіл нових чатів" if m == "live" else "👻 Розподіл нових чатів (тест — нічого НЕ передано)"
+    head = "📨 Розподіл чатів" if m == "live" else "👻 Розподіл чатів (тест — нічого НЕ передано)"
     lines = [f"{head} · {day:%d.%m}", "На зміні: " + (", ".join(on_shift) or "графіка немає")]
-    by = Counter((r["to_manager"], r["channel"]) for r in rows if r["to_manager"])
-    for who in sorted({w for w, _ in by}, key=lambda w: (w not in on_shift, w)):
-        parts = [f"{ch} {by[(who, ch)]}" for ch in SOURCES.values() if by[(who, ch)]]
-        lines.append(f"• {who}: {sum(n for (w, _), n in by.items() if w == who)} ({', '.join(parts)})")
-    act = Counter(r["action"] for r in rows)
-    lines.append(f"{'Передано' if m == 'live' else 'Передав би'}: {act['move']} · без змін: {act['keep']}")
-    if act["answered"]:
-        lines.append(f"Не чіпав, бо менеджерка вже відповіла: {act['answered']}")
-    if act["foreign"]:
-        lines.append(f"Не чіпав, бо чат на іншому акаунті: {act['foreign']}")
+    q = [r for r in rows if r["to_manager"] and r["counted"]]
+    for who in sorted({r["to_manager"] for r in q}, key=lambda w: (w not in on_shift, w)):
+        mine = [r for r in q if r["to_manager"] == who]
+        by = Counter(r["channel"] for r in mine)
+        new = sum(r["kind"] == "new" for r in mine)
+        lines.append(f"• {who}: {len(mine)} — нових {new}, повернулись {len(mine) - new} "
+                     f"({', '.join(f'{ch} {by[ch]}' for ch in SOURCES.values() if by[ch])})")
+    verb = "Передано" if m == "live" else "Передав би"
+    act = Counter((r["kind"], r["action"]) for r in rows)
+    lines.append(f"{verb}: нових {act[('new', 'move')]}, давніх {act[('old', 'move')]}")
+    talk = sum(r["kind"] == "old" and not r["counted"] for r in rows)
+    if talk:
+        lines.append(f"Продовження розмов (поза чергою): {talk}")
+    ans, fr = (act[("new", a)] + act[("old", a)] for a in ("answered", "foreign"))
+    if ans:
+        lines.append(f"Не чіпав, бо менеджерка вже відповіла: {ans}")
+    if fr:
+        lines.append(f"Не чіпав, бо чат на іншому акаунті: {fr}")
     lines.append("Завтра: " + (", ".join(next_shift) if next_shift else "⚠️ графіка немає, чати не розподілятимуться"))
     return "\n".join(lines)
 
