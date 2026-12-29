@@ -83,6 +83,9 @@ MASK_TEST_FROM, MASK_TEST_TO, MASK_TEST_MIN = date(2027, 1, 1), date(2027, 1, 31
 # 23–31.12.2026 замість маски — сироватка Vita Ion Set (від 2 500 ₴) / кушон Bloomveil (від 3 500 ₴) / обидва (від 6 000 ₴).
 # Постачальник дав їх безкоштовно → собівартість 0 (власник 22.12): маску не віднімаємо, рядок подарунка з ціною 0 ₴ теж.
 XMAS_GIFT_FROM, XMAS_GIFT_TO, XMAS_GIFT_SKU = date(2026, 12, 23), date(2026, 12, 31), {"U-39-20", "U-40-15"}
+# З 29.12 замість сироватки — дві тканинні маски ABO, Gluta-C (UL123) + NAD+ (UL125), їх купуємо: 2 × 51 ₴ (власник 29.12).
+# Від 2 500 ₴ дві маски, від 3 500 ₴ лише кушон (0 ₴), від 6 000 ₴ дві маски + кушон.
+ABO_MASK_FROM, ABO_MASK_COST = date(2026, 12, 29), 102.0
 SITE_GIFTS_FROM, SITE_SHIP_3000_FROM, CHAT_GIFTS_FROM = date(2026, 11, 1), date(2026, 11, 3), date(2026, 11, 28)
 
 
@@ -99,6 +102,11 @@ def gift_cost(o: dict, day: date, is_site: bool):
 
 def xmas_gifts(day: date) -> bool:
     return XMAS_GIFT_FROM <= day <= XMAS_GIFT_TO
+
+
+def abo_mask_cost(to: float, day: date) -> float:
+    """Собівартість двох масок ABO у подарунок (29–31.12.2026)."""
+    return ABO_MASK_COST if ABO_MASK_FROM <= day <= XMAS_GIFT_TO and (2500 <= to < 3500 or to >= 6000) else 0.0
 
 
 def _cost_promo() -> dict:
@@ -206,7 +214,7 @@ async def collect(day: date, site_overrides: dict = None) -> dict:
         if not is_countable_order(o):
             continue
         to = float(o.get("totalPriceDiscount") or 0)
-        cost = sum(fixed_cost(p, day) * float(p.get("quantity") or 1) for p in o.get("products", []))
+        cost = sum(fixed_cost(p, day) * float(p.get("quantity") or 1) for p in o.get("products", [])) + abo_mask_cost(to, day)
         st[ch]["to"] += to
         ship, masks = gift_cost(o, day, is_site)
         st[ch]["margin"] += to - cost - ship - masks * GIFT_MASK
