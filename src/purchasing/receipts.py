@@ -149,8 +149,8 @@ def _receipt_date(doc_date):
 def _receipt_row(r, line):
     """Повний рядок A:J «Надходження» (формули C, D, G — як у шаблоні)."""
     return [line["date"], line["code"],
-            f'=IF(B{r}="";"";IFERROR(VLOOKUP(B{r};\'Закуп ТОП-50\'!$C$2:$E$51;2;FALSE);"код не з ТОП-50"))',
-            f'=IF(B{r}="";"";IFERROR(VLOOKUP(B{r};\'Закуп ТОП-50\'!$C$2:$E$51;3;FALSE);""))',
+            f'=IF(B{r}="";"";IFERROR(VLOOKUP(B{r};\'Закуп ТОП-50\'!$C$2:$E$52;2;FALSE);"код не з ТОП-50"))',
+            f'=IF(B{r}="";"";IFERROR(VLOOKUP(B{r};\'Закуп ТОП-50\'!$C$2:$E$52;3;FALSE);""))',
             line["qty"], line["vol"],
             f'=IF(OR(B{r}="";E{r}="");"";IF(D{r}="мл";IF(F{r}="";"вкажіть обʼєм";E{r}*F{r});E{r}))',
             line["supplier"], line["comment"], line["key"]]
@@ -191,7 +191,7 @@ def sync(svc=None, dry=False):
     mapping = read_map(svc)
     rec = _get(svc, f"'{RECEIPTS}'!A2:J3000")
     keys = {str((list(r) + [""] * 10)[9]).strip() for r in rec} - {""}
-    top = _get(svc, "'Закуп ТОП-50'!C2:E51")
+    top = _get(svc, "'Закуп ТОП-50'!C2:E52")
     units = {r[0]: (r[2] if len(r) > 2 else "") for r in top if r}
     lines = plan_receipts(journal, mapping, keys, units)
     if dry or not lines:
