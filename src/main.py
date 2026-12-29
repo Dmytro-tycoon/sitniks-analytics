@@ -23,6 +23,10 @@ async def main():
     from src.price_agent.agent import run_loop as price_agent_loop
     asyncio.create_task(price_agent_loop())
 
+    # Розподіл нових чатів за графіком змін (CHAT_ASSIGN_MODE: off | shadow | live) — кожні 20 с, 07:00–23:00
+    from src.assignment.shifts import run_loop as chat_assign_loop
+    asyncio.create_task(chat_assign_loop())
+
     # Запускаємо боти паралельно
     print("Telegram bots starting...")
     tasks = [dp.start_polling(bot)]

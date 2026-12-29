@@ -152,6 +152,11 @@ def setup_scheduler() -> AsyncIOScheduler:
     if silent_mid_mode() != "off":
         scheduler.add_job(silent_mid_job, CronTrigger(hour="11,17", minute=15, timezone=KIEV_TZ),
                           id="silent_mid", replace_existing=True, misfire_grace_time=30 * 60)
+    # Розподіл нових чатів за графіком змін (з 29.12.2026): звіт дня власнику. CHAT_ASSIGN_MODE: off | shadow | live.
+    from src.assignment.shifts import mode as chat_assign_mode, report_job as chat_assign_report
+    if chat_assign_mode() != "off":
+        scheduler.add_job(chat_assign_report, CronTrigger(hour=23, minute=2, timezone=KIEV_TZ),
+                          id="chat_assign_report", replace_existing=True, misfire_grace_time=50 * 60)
     # Автозалишок ТОП-50 у «Закуп товару» (з 12.12.2026). STOCK_AUTO_MODE=off — вимкнути.
     if os.getenv("STOCK_AUTO_MODE", "on") != "off":
         from src.purchasing.stock_auto import run as stock_auto_run
