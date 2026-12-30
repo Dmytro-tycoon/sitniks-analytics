@@ -14,6 +14,7 @@ from aiogram.types import (CallbackQuery, InlineKeyboardButton as B, InlineKeybo
 
 from src.config import settings
 from src.purchasing import stocktake as st
+from src.purchasing import stocktake_extra as ex
 
 BTN = "📋 Інвентаризація"
 MENU = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=BTN)]], resize_keyboard=True)
@@ -24,6 +25,8 @@ walks = {}                          # user_id → Walk
 cards = {}                          # user_id → Message (поточна картка з кнопками)
 tasks = defaultdict(list)           # user_id → фонові записи в таблицю
 failed = defaultdict(list)          # user_id → назви, що не записались
+preps = {}                          # user_id → Task: зібрані посилки й надходження на початок підрахунку
+extras = {}                         # user_id → Extra (питання після останньої позиції)
 locks = defaultdict(asyncio.Lock)   # одна людина — один крок за раз
 _wlock = None                       # у таблицю — по одному
 _allowed = None
@@ -158,44 +161,171 @@ async def step(uid, user, msg, res):
     await show(uid, msg)
 
 
+class Extra:
+    """Два питання наприкінці: зібрані посилки → товар, що приїхав. Без списків питання пропускаються."""
+
+    def __init__(self, w, counted, collected, deliveries, broken):
+        self.w, self.counted, self.collected, self.deliveries, self.broken = w, counted, collected, deliveries, broken
+        self.stages = [s for s, x in (("box", collected), ("rcp", deliveries)) if x]
+
+    @property
+    def stage(self):
+        return self.stages[0] if self.stages else None
+
+    @property
+    def rows(self):
+        return self.collected if self.stage == "box" else self.deliveries
+
+
+async def _prep(day):
+    """Що зібрано й що приїхало — фіксуємо на початку підрахунку. Лише читання."""
+    def sheet():
+        s = _sheet()
+        rows = st.read_sheet(s)[0]
+        return rows, ex.load_receipts(s, {r["code"] for r in rows}, day)
+    rows, deliveries = await asyncio.to_thread(sheet)
+    return await ex.load_collected(rows, day, {r["code"] for r in rows}), deliveries
+
+
+def _start_prep(uid, day):
+    old = preps.pop(uid, None)
+    if old:
+        old.cancel()
+    preps[uid] = asyncio.create_task(_prep(day))
+
+
+def extra_card(e):
+    names = {x["code"]: x for x in e.w.items}
+    head = "🧪 Тренування · " if e.w.test else ""
+    if e.stage == "box":
+        text = (f"{head}📦 <b>Зібрані, ще не відправлені посилки</b>\n\nПозначені товари додам до залишку: на полиці їх "
+                "немає, а спишуться вони, коли посилка поїде.\n\n<b>Зніміть позначку</b>, якщо товару в посилці ще немає "
+                "або ви порахували його на полиці.")
+        notes = {x["n"]: x["note"] for x in e.collected if x["note"]}
+        if notes:
+            text += "\n\nНе вистачає в посилках:\n" + "\n".join(f"• {n}: {escape(v)}" for n, v in notes.items())
+        lab = [f"{x['n']} · {x['code']} · {x['qty']:g} {names[x['code']]['unit']} · {names[x['code']]['name']}" for x in e.collected]
+    else:
+        text = (f"{head}🚚 <b>Що з цього вже лежало на полиці, коли ви рахували?</b>\n\nПозначте поставки, які вже "
+                "розклали й порахували.\n")
+        for d in e.deliveries:
+            text += (f"\n<b>{escape(d['title'])}</b> ({escape(d['supplier'])})\n"
+                     + "\n".join(f"• {escape(i['name'][:60])} — {i['qty']:g} {i['unit']}" for i in d["items"]) + "\n")
+        lab = [f"{d['title']} · {d['supplier']}" for d in e.deliveries]
+    if len(text) > 3900:  # обрізаємо по рядках, щоб не зламати розмітку
+        text = _chunks([text])[0] + "\n…"
+    rows = [[(f"{'✅' if x['on'] else '⬜️'} {s}"[:60], f"inv:ex:{e.stage}:{n}")] for n, (x, s) in enumerate(zip(e.rows, lab))]
+    return text, _kb(*rows, [("Готово →", f"inv:ex:{e.stage}:ok")])
+
+
+async def show_extra(uid, msg):
+    e = extras[uid]
+    if not e.stage:
+        return await finish_all(uid, msg)
+    text, kb = extra_card(e)
+    await msg.answer(text, reply_markup=kb)
+
+
+async def on_extra(uid, q, stage, val):
+    e = extras.get(uid)
+    if not e or e.stage != stage:
+        return await q.answer("Ця картка вже неактуальна.")
+    if val != "ok":
+        await q.answer()
+        x = e.rows[int(val)]
+        x["on"] = not x["on"]
+        return await q.message.edit_reply_markup(reply_markup=extra_card(e)[1])
+    await q.answer()
+    n = sum(x["on"] for x in e.rows)
+    e.stages.pop(0)
+    await q.message.edit_text(f"✅ {'Зібрані посилки' if stage == 'box' else 'Уже приїхало'}: позначено {n}")
+    await show_extra(uid, q.message)
+
+
 async def done(uid, msg):
+    """Останню позицію пораховано → питання про посилки й поставки."""
     w = walks.pop(uid)
-    counted = [c for c, r in w.done.items() if r]
+    counted = {c for c, r in w.done.items() if r}
+    collected, deliveries, broken = [], [], False
+    prep = preps.pop(uid, None)
+    if counted and prep:
+        if not prep.done():
+            await msg.answer("⏳ Перевіряю зібрані посилки…")
+        try:
+            collected, deliveries = await asyncio.wait_for(prep, 180)
+        except Exception as e:  # noqa — без підказок інвентаризація все одно завершується
+            print(f"[stocktake] зібрані/надходження: {type(e).__name__}: {str(e)[:200]}", flush=True)
+            broken = True
+    collected = [x for x in collected if x["code"] in counted]
+    deliveries = [{**d, "items": i} for d in deliveries if (i := [x for x in d["items"] if x["code"] in counted])]
+    extras[uid] = Extra(w, counted, collected, deliveries, broken)
+    await show_extra(uid, msg)
+
+
+async def finish_all(uid, msg):
+    e = extras.pop(uid)
+    w, counted = e.w, e.counted
     names = {x["code"]: x["name"] for x in w.items}
+    units = {x["code"]: x["unit"] for x in w.items}
     skipped = [names.get(c, c) for c, r in w.done.items() if not r]
     tail = f"\nПропущено ({len(skipped)}):\n" + "\n".join("• " + escape(n[:80]) for n in skipped) if skipped else ""
+    moves = ex.receipt_moves(e.deliveries, w.day, datetime.now(st.KYIV).date())
     if w.test:
-        return await msg.answer(f"🧪 Тренування завершено: {len(counted)} позицій. У таблицю нічого не записано.{tail}",
-                                reply_markup=MENU)
+        box = ex.added(e.collected)
+        extra = "\n\n📦 Додалось би із зібраних посилок:\n" + "\n".join(
+            f"• {escape(names[c][:70])} — {q:g} {units[c]}" for c, q in box.items()) if box else ""
+        for p in _chunks([f"🧪 Тренування завершено: {len(counted)} позицій. У таблицю нічого не записано.{tail}{extra}"]):
+            await msg.answer(p, reply_markup=MENU)
+        return
     await msg.answer("⏳ Записую і рахую, що замовити…")
     await asyncio.gather(*tasks.pop(uid, []))
     bad = failed.pop(uid, [])
+    who = msg.chat.full_name
+
+    async def sheet(title, fn, default):
+        for n in range(3):
+            try:
+                async with _write():
+                    return await asyncio.to_thread(lambda: fn(_sheet()))
+            except Exception as err:  # noqa
+                print(f"[stocktake] {title}, спроба {n + 1}: {type(err).__name__}: {str(err)[:200]}", flush=True)
+                await asyncio.sleep(3 * (n + 1))
+        bad.append(title)
+        return default
+    box = await sheet("Зібрані посилки", lambda s: ex.apply_collected(s, w.session, e.collected, who, uid), {})
+    lost = await sheet("Дати надходжень", lambda s: ex.apply_receipts(s, moves), [])
     try:
         async with _write():
             order, way = await asyncio.to_thread(lambda: st.finish(_sheet(), set(counted)))
-    except Exception as e:  # noqa
-        print(f"[stocktake] підсумок: {type(e).__name__}: {str(e)[:200]}", flush=True)
+    except Exception as err:  # noqa
+        print(f"[stocktake] підсумок: {type(err).__name__}: {str(err)[:200]}", flush=True)
         order = way = None
     text = f"✅ <b>Інвентаризацію завершено</b>\nПораховано: {len(counted)} з {len(w.items)}. Дата залишку: {w.day:%d.%m.%Y}."
     if bad:
         text += "\n\n⚠️ <b>Не записалось</b> (натисніть «Інвентаризація» → «Продовжити»):\n" + "\n".join("• " + escape(n[:80]) for n in bad)
+    if e.broken:
+        text += "\n\n⚠️ Не вдалося перевірити зібрані посилки й поставки: залишок записано лише з полиці."
+    if lost:
+        text += "\n\n⚠️ Ці рядки в «Надходженнях» змінились, поки ви рахували, дату не виправлено: " + ", ".join(sorted(set(lost)))
     text += ("\n" + tail if tail else "")
     parts = [text]
+    if box:
+        parts.append("📦 <b>Додано із зібраних посилок</b> (на полиці + зібране)\n" + "\n".join(
+            f"• {escape(names[c][:70])} — {b:g} + {a:g} {units[c]}" for c, (b, a) in sorted(box.items())))
     if order is None:
         parts.append("Список на замовлення порахується вночі о 04:40.")
     else:
         lines = [f"• {escape(n[:70])} — <b>{q}</b>" for _, n, q in order]
         parts.append(f"🛒 <b>Замовити ({len(order)})</b>\n" + ("\n".join(lines) if lines else "Нічого: усього вистачає."))
         if way:
-            parts.append("🚚 <b>В дорозі (до залишку ще не додано)</b>\n" + "\n".join(f"• {escape(n[:70])} — {q}" for _, n, q in way)
-                         + "\n<i>Якщо щось із цього вже лежало на полиці й пораховане — поставте в «Надходженнях» кількість 0.</i>")
+            parts.append("🚚 <b>В дорозі (до залишку ще не додано)</b>\n" + "\n".join(f"• {escape(n[:70])} — {q}" for _, n, q in way))
     targets = {uid, owner()} - {0}
     for p in _chunks(parts):
         for t in targets:
             try:
                 await msg.bot.send_message(t, p, reply_markup=MENU if t == uid else None)
-            except Exception as e:  # noqa
-                print(f"[stocktake] підсумок не надіслано: {type(e).__name__}", flush=True)
+            except Exception as err:  # noqa
+                print(f"[stocktake] підсумок не надіслано: {type(err).__name__}", flush=True)
     if not bad:
         _bg(uid, "кінець", st.log_row, w.session, "кінець", "", uid)
 
@@ -270,6 +400,8 @@ async def on_button(q: CallbackQuery):
         if key == "go":
             await q.answer()
             return await begin(uid, q, act, val == "1")
+        if key == "ex":
+            return await on_extra(uid, q, act, val)
         w = walks.get(uid)
         if not w or not w.item or key != w.key:
             return await q.answer("Ця картка вже неактуальна. Натисніть «Інвентаризація» → «Продовжити»." if not w else "")
@@ -305,6 +437,8 @@ async def begin(uid, q, mode, shipped):
     u = await _unfinished(uid) if mode == "resume" else None
     session = u[0] if u else datetime.now(st.KYIV).strftime("%Y-%m-%d %H:%M:%S")
     walks[uid] = st.Walk(items, session, day, test=mode == "test", done=u[1] if u else {})
+    extras.pop(uid, None)
+    _start_prep(uid, day)
     await close_card(uid)
     if mode == "test":
         await q.message.edit_text("🧪 Тренування: у таблицю нічого не пишеться.")
@@ -319,6 +453,8 @@ async def begin(uid, q, mode, shipped):
 @router.message(F.text & ~F.text.startswith("/"))
 async def on_text(message: Message):
     uid = message.from_user.id
+    if uid in extras:
+        return await message.answer("Позначте потрібне кнопками вище й натисніть «Готово →».")
     if uid not in walks:
         return await message.answer(f"Натисніть «{BTN}», щоб почати або продовжити.", reply_markup=MENU)
     async with locks[uid]:

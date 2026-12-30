@@ -11,7 +11,8 @@
     DateCreated), або самовивіз «Виконано» без ТТН (дата — done_dt).
   • Повернення = такі ж відправлення зі статусом НП «відмова / припинено зберігання».
   • Подарунки акції до 31.12.2026 (кушон, Vita Ion-C) беремо з коментаря менеджерки — див. gifts.py.
-  • В резерві = відкриті замовлення без ТТН (ще не відправлені).
+  • В резерві = відкриті замовлення без ТТН за RESERVE_DAYS днів + усі зібрані («зібрано» в коментарі), хоч би які давні:
+    їхній товар інвентаризація додає до залишку (stocktake.py), але він уже чийсь.
   • Розпив (тип «розпив») рахуємо в мл: обʼєм з назви товару («Обʼєм - 20» / «, 20 мл») або з кінця SKU;
     пакування — у штуках за точним SKU.
   • Надходження — вкладка «Надходження»: дата, код, колонка G «разом в од. таблиці».
@@ -48,9 +49,18 @@ RECEIPTS = "Надходження"
 FIRST, LAST = 2, 52
 CANCEL = {"Відмінено", "Відмовилась", "Не було в наявності", "Не підтверджено"}
 DONE_NO_TTN = {"Виконано"}
+PACK_ALIAS = {"U-12-31": "U-12-30"}  # той самий товар із другим SKU в Sitniks (30.12: продаж не списувався)
+COLLECTED = re.compile(r"зібран", re.I)  # «✅зібрано», «❗️зібрано крім …» у коментарі: товар уже не на полиці
 NP_RETURN = {"102", "103", "105", "108"}
 LOOKBACK_DAYS = 45  # замовлення, створені раніше за інвентаризацію, можуть відправитись після неї
 RESERVE_DAYS = 7  # «в резерві» — лише відкриті замовлення за останні 7 днів (старі «Новий» — завислі)
+
+
+def in_box(order):
+    """Зібране, але ще в нас: відкритий статус і «зібрано» в коментарі. «Відправлено» без ТТН — уже поїхало."""
+    s = order.get("status")
+    s = ((s.get("title") if isinstance(s, dict) else s) or "").strip()
+    return s.startswith(("Новий", "В роботі", "ТТН сформовано")) and bool(COLLECTED.search(order.get("managerComment") or ""))
 
 
 def _creds():
@@ -137,6 +147,7 @@ class ItemMap:
     def resolve(self, sku, title):
         if not sku:
             return None
+        sku = PACK_ALIAS.get(sku, sku)
         if sku in self.pack:
             return sku, 1.0
         code = self.decant.get(sku)
@@ -286,11 +297,11 @@ async def compute(rows, receipts, now=None):
         phone = re.sub(r"\D", "", str((o.get("client") or {}).get("phone") or d.get("recipientPhone") or ""))
         if ttn:
             ttn_phone[ttn] = phone[-12:] if phone.startswith("380") else ("38" + phone[-10:] if phone else "")
-        parsed.append((st, ttn, done_dt(o), lines, created_at))
+        parsed.append((st, ttn, done_dt(o), lines, created_at, in_box(o)))
     track = await np_dates(ttn_phone) if ttn_phone else {}
     events = defaultdict(list)  # розпив зі спільних банок: (дата, ±мл)
     fresh = now - timedelta(days=RESERVE_DAYS)
-    for st, ttn, done_at, lines, created_at in parsed:
+    for st, ttn, done_at, lines, created_at, collected in parsed:
         if ttn:
             created, code = track.get(ttn, (None, ""))
             shipped = created
@@ -304,7 +315,7 @@ async def compute(rows, receipts, now=None):
             if not d0:
                 continue
             if shipped is None:
-                if not ttn and created_at and created_at >= fresh:
+                if not ttn and created_at and (collected or created_at >= fresh):
                     res[code_]["res"] += qty
                 continue
             if shipped > d0:
