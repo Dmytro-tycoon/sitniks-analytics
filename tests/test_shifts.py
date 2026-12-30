@@ -76,7 +76,7 @@ def chat(i, who, at, src="instagram", last=None):
 @pytest.fixture
 def env(monkeypatch):
     e = {"log": {}, "warn": [], "shift": ["Діана", "Віка"]}
-    monkeypatch.setattr(sh, "load_shift", lambda d: e["shift"])
+    monkeypatch.setattr(sh, "load_shift", lambda d: (e["shift"], e.get("problem")))
     monkeypatch.setattr(sh, "log_row", lambda r: e["log"].__setitem__((r["chat_id"], r["mode"]), r))
     monkeypatch.setattr(sh, "load_log", lambda d, m: [r for r in e["log"].values()
                                                       if r["mode"] == m and r["day"] == d.isoformat()])
@@ -224,3 +224,45 @@ def test_report():
     t = sh.report_text(date(2027, 1, 2), "shadow", ["Діана", "Віка"], rows, [])
     assert "нічого НЕ передано" in t and "Передав би: нових 1, давніх 0" in t and "графіка немає" in t
     assert "Віка: 1 — нових 0, повернулись 1" in t and "поза чергою): 1" in t
+
+
+# ---------- графік з Google-таблиці ----------
+
+HEAD = [["Графік роботи, січень 2027"], [], ["Дата", "День", "Діана", "Віка", "Даша", "На зміні"]]
+
+
+def test_schedule_parse():
+    from src.assignment import schedule as sc
+    d = sc.parse(HEAD + [["1", "", "Діана", "вихідний", " даша ", "дві"], ["2", "", "Віка", "вихідний", "Даша"],
+                         ["3", "", "вихідний", "", "вихідний"], ["4", "", "Діана"]], 2027, 1, sh.MANAGER_IDS)
+    assert d[1] == ["Діана", "Даша"] and d[4] == ["Діана"]
+    assert "02.01" in d[2] and "«Віка»" in d[2] and "нікого" in d[3]
+    for rows, y in ((HEAD, 2028), ([["x"]], 2027), ([["Дата", "День", "Оля"]], 2027), ([], 2027)):
+        with pytest.raises(ValueError):
+            sc.parse(rows, y, 1, sh.MANAGER_IDS)
+
+
+def test_schedule_sheet_first_copy_as_backup(monkeypatch):
+    from src.assignment import schedule as sc
+    from datetime import date
+    tab, saved, day = {}, {}, date(2027, 1, 1)
+    monkeypatch.setattr(sc, "CACHE_SEC", 0)
+    monkeypatch.setattr(sc, "_cache", {})
+    monkeypatch.setattr(sc, "_fails", {})
+
+    def read(title):
+        if isinstance(tab["r"], Exception):
+            raise tab["r"]
+        return tab["r"]
+    monkeypatch.setattr(sc, "read_tab", read)
+    get = lambda: sc.shift(day, sh.MANAGER_IDS, lambda: ["Віка"], saved.update)
+    tab["r"] = HEAD + [["1", "", "Діана", "вихідний", "Даша"]]
+    assert get() == (["Діана", "Даша"], None) and saved == {day: ["Діана", "Даша"]}
+    tab["r"] = None                                     # вкладки місяця немає — копія, без попередження
+    assert [get() for _ in range(4)] == [(["Віка"], None)] * 4
+    tab["r"] = OSError("x")                             # збій: копія, попередження лише з третього разу
+    assert [get()[1] is None for _ in range(3)] == [True, True, False]
+    tab["r"] = HEAD + [["1", "", "Діана", "вихідний", "Даша"]]
+    assert get()[1] is None
+    tab["r"] = HEAD + [["1", "", "Діанка", "вихідний", "Даша"]]
+    assert "Діанка" in [get() for _ in range(3)][-1][1]

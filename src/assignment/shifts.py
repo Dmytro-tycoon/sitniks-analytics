@@ -12,8 +12,8 @@
   продовження вчорашньої розмови в черзі не рахуємо. Раз на день на чат, за першим повідомленням.
 - Не чіпаємо: чати, де жива менеджерка сьогодні вже відповіла (нові при цьому йдуть у чергу); чати, які хтось віддав не-менеджерці
   (власник, пакування…); чати, які вже розглянули раз (ручну передачу людиною бот не перебиває).
-- Графік — таблиця Supabase chat_shifts (день → імена), змінюється без деплою. Немає графіка на день — нічого
-  не робимо й попереджаємо власника.
+- Графік — Google-таблиця «Робочий графік» (schedule.py), змінюється без деплою; запасна копія — Supabase chat_shifts.
+  Немає графіка на день — нічого не робимо й попереджаємо власника.
 
 Режими (env CHAT_ASSIGN_MODE): off | shadow (за замовчуванням — лише журнал і звіт) | live.
 """
@@ -90,13 +90,33 @@ def _db():
     return get_client()
 
 
-def load_shift(day: date) -> list:
+def _copy(day: date) -> list:
     r = _db().table("chat_shifts").select("managers").eq("day", day.isoformat()).execute().data or []
     names = r[0]["managers"] if r else []
     bad = [n for n in names if n not in MANAGER_IDS]
     if bad:
         raise ValueError(f"невідомі імена в графіку на {day}: {bad}")
     return names
+
+
+def _save_copy(days: dict):
+    """Лише відмінності; минулі дні не чіпаємо — за ними вже розподілено."""
+    today = datetime.now(KYIV).date()
+    days = {d.isoformat(): v for d, v in days.items() if d >= today}
+    if not days:
+        return
+    t = _db().table("chat_shifts")
+    old = {r["day"]: r["managers"] for r in t.select("day,managers").gte("day", min(days)).lte("day", max(days)).execute().data or []}
+    new = [{"day": d, "managers": v} for d, v in days.items() if set(old.get(d) or []) != set(v)]
+    if new:
+        _db().table("chat_shifts").upsert(new, on_conflict="day").execute()
+        print("[chat_assign] графік змінено в таблиці: " + "; ".join(f"{r['day']} {', '.join(r['managers'])}" for r in new), flush=True)
+
+
+def load_shift(day: date) -> tuple:
+    """(імена на зміні, попередження про таблицю | None)."""
+    from src.assignment import schedule
+    return schedule.shift(day, MANAGER_IDS, lambda: _copy(day), _save_copy)
 
 
 def load_log(day: date, m: str) -> list:
@@ -164,7 +184,10 @@ class Assigner:
         day = now.astimezone(KYIV).date()
         if day != self.day:
             self.start_day(day)
-        on_shift = load_shift(day)
+        on_shift, problem = await asyncio.to_thread(load_shift, day)
+        if problem:
+            await self.warn(("sheet", day, problem), f"таблиця «Робочий графік»: {problem}.\n"
+                            f"Поки що працюю за попереднім графіком: {', '.join(on_shift) or 'його немає'}.")
         if not on_shift:
             await self.warn(("none", day), f"на {day:%d.%m} немає графіка змін — нові чати не розподіляю.")
             return
@@ -264,6 +287,14 @@ async def run_loop():
         return
     from src.sitniks.client import SitniksClient
     sc, a, errors = SitniksClient(), Assigner(m), 0
+    for d in (datetime.now(KYIV).date() + timedelta(days=n) for n in (0, 7)):
+        try:
+            on, problem = await asyncio.to_thread(load_shift, d)
+            from src.assignment.schedule import _cache
+            src = "таблиця" if _cache[(d.year, d.month)][1] else "копія"
+            print(f"[chat_assign] графік {d:%d.%m} ({src}): {', '.join(on) or 'немає'}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[chat_assign] графік {d:%d.%m}: {type(e).__name__}: {e}", flush=True)
     try:
         while True:
             now = datetime.now(KYIV)
@@ -313,7 +344,8 @@ async def report_job():
     from src.price_agent.agent import notify_text
     try:
         day, m = datetime.now(KYIV).date(), mode()
-        await notify_text(report_text(day, m, load_shift(day), load_log(day, m), load_shift(day + timedelta(days=1))))
+        (now_on, _), (next_on, _) = load_shift(day), load_shift(day + timedelta(days=1))
+        await notify_text(report_text(day, m, now_on, load_log(day, m), next_on))
     except Exception as e:  # noqa: BLE001
         print(f"[chat_assign] report failed: {e}", flush=True)
         await notify_text(f"⚠️ Розподіл чатів: звіт не вийшов — {type(e).__name__}")
