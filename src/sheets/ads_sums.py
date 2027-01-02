@@ -5,12 +5,13 @@ Google Sheets writer для сум замовлень по рекламних п
     A: Реклама (adTitle)
     B..F: Кабінет · Статус · Сигнал · ROAS 7 днів · ROAS 30 днів
           (з 17.11.2026; пише scripts/ad_chat_value.py, цей модуль їх не чіпає)
-    G: Всього ₴ (формула =SUM(H{row}:OA{row}))
+    G: Всього ₴ (формула =SUM(H{row}:ACU{row}))
     H: Січень (label)
     I..AM: 01.01, 02.01, ..., 31.01
     AN: Лютий (label)
     ...
-    Всього 12 місяців × 32 колонки (1 label + 31 дат) = 384 колонки + 7 = 391.
+    12 місяців × 32 колонки (1 label + 31 дат) = 384 колонки на рік: 2026 — H..OA, 2027 — OB..ACU
+    (праворуч від грудня 2026, власник 02.01.2027). Разом 7 + 2×384 = 775.
 
 Для кожного дня cron-job (з ads_bot):
     1. Отримує суми по adTitle зі свіжого build_ad_report(exclude_reported=False)
@@ -40,15 +41,16 @@ MONTHS_UA = [
 ]
 
 SHEET_NAME = "Інстаграм"
-YEAR = 2026  # Поки хардкод, потім розширимо на 2027 коли треба
+YEAR = 2026  # перший рік сітки
+YEARS = 2    # 2026 і 2027; для 2028 — збільшити й дописати шапку в обох вкладках
 
 # Колонки: A=1(Реклама), B..F = META_COLS, G=7(Всього), далі 12*(1 label + 31 дат)
 META_COLS = ["Кабінет", "Статус", "Сигнал", "Окупність 7 днів", "Окупність 30 днів"]
 TOTAL_COL = 2 + len(META_COLS)            # = 7 → "G"
 TOTAL_COL_LETTER = "G"
 FIRST_GRID_COL_LETTER = "H"               # «Січень» (мітка місяця)
-LAST_COL_INDEX = TOTAL_COL + 12 * 32      # = 391
-TOTAL_FORMULA_END_COL = "OA"              # = col_letter(391)
+LAST_COL_INDEX = TOTAL_COL + YEARS * 12 * 32  # = 775
+TOTAL_FORMULA_END_COL = "ACU"             # = col_letter(775)
 
 
 def col_letter(n: int) -> str:
@@ -61,8 +63,10 @@ def col_letter(n: int) -> str:
 
 
 def col_for_date(d: date) -> int:
-    """1-based col для конкретної дати. 01.01 → 9 (I), 31.01 → 39, 01.02 → 41 і т.д."""
-    return TOTAL_COL + 1 + (d.month - 1) * 32 + d.day
+    """1-based col для конкретної дати. 01.01.2026 → 9 (I), 01.02.2026 → 41, 31.12.2026 → 391, 01.01.2027 → 393."""
+    if not YEAR <= d.year < YEAR + YEARS:
+        raise ValueError(f"{d:%d.%m.%Y}: у сітці «Ефективність реклами 2» лише {YEAR}–{YEAR + YEARS - 1}")
+    return TOTAL_COL + 1 + ((d.year - YEAR) * 12 + d.month - 1) * 32 + d.day
 
 
 class DateColumnMismatch(RuntimeError):
@@ -123,7 +127,7 @@ class AdsSumsSheet:
         raise RuntimeError(f"Sheet {self.sheet_name!r} not found in spreadsheet")
 
     def ensure_capacity(self):
-        """Розширює лист до потрібної к-сті колонок (391)."""
+        """Розширює лист до потрібної к-сті колонок (775)."""
         sheet_id, rows, cols = self._get_sheet_id_and_size()
         if cols >= LAST_COL_INDEX:
             return
@@ -153,10 +157,11 @@ class AdsSumsSheet:
             return  # вже готово (нова розмітка — G, стара — B)
 
         header = ["Реклама"] + META_COLS + ["Всього ₴"]
-        for m in range(1, 13):
-            header.append(MONTHS_UA[m - 1])
-            for day in range(1, 32):
-                header.append(f"{day:02d}.{m:02d}")
+        for y in range(YEAR, YEAR + YEARS):
+            for m in range(1, 13):
+                header.append(MONTHS_UA[m - 1] if y == YEAR else f"{MONTHS_UA[m - 1]} {y}")
+                for day in range(1, 32):
+                    header.append(f"{day:02d}.{m:02d}")
 
         self.service.spreadsheets().values().update(
             spreadsheetId=self.spreadsheet_id,

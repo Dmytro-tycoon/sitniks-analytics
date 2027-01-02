@@ -131,7 +131,7 @@ def read_tab(svc, tab: str, d_end: date):
 
 
 def revenue(row: list, d_end: date, days: int) -> float:
-    cols = [col_for_date(d_end - timedelta(i)) - 1 for i in range(days)]  # на межі років — грудневі колонки тієї ж вкладки
+    cols = [col_for_date(d_end - timedelta(i)) - 1 for i in range(days)]  # 2027 — праворуч від грудня 2026
     return sum(float(row[c]) for c in cols if c < len(row) and isinstance(row[c], (int, float)))
 
 
