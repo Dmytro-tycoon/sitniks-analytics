@@ -51,7 +51,8 @@ AD_ROWS = {"spend": 55, "impressions": 57, "clicks": 58}
 AD_SOURCES = {"Сайт ФБ": "meta", "Сайт Гугл": "google"}  # канал → блок у /api/rnp дашборда
 DASH_URL = "https://dash-two-topaz.vercel.app/api/rnp?k={key}"
 UAH_FORMAT = {"type": "CURRENCY", "pattern": "#,##0[$грн.]"}
-MONTHS = {9: "Вересень", 10: "Жовтень", 11: "Листопад", 12: "Грудень"}
+MONTHS = {1: "Січень", 2: "Лютий", 3: "Березень", 4: "Квітень", 5: "Травень", 6: "Червень", 7: "Липень",
+          8: "Серпень", 9: "Вересень", 10: "Жовтень", 11: "Листопад", 12: "Грудень"}
 
 
 def site_channel(comment: str) -> str:

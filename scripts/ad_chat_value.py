@@ -126,13 +126,12 @@ def read_tab(svc, tab: str, d_end: date):
                                            valueRenderOption="UNFORMATTED_VALUE").execute().get("values", [])
     if not rows or len(rows[0]) < 7 or rows[0][6] != "Всього ₴":
         raise RuntimeError(f"{tab}: очікую «Всього ₴» у G1 (нова розмітка)")
-    verify_date_columns(svc, SHEET_ID, tab, [d_end - timedelta(i) for i in range(max(WINDOWS))
-                                            if (d_end - timedelta(i)).year == d_end.year])
+    verify_date_columns(svc, SHEET_ID, tab, [d_end - timedelta(i) for i in range(max(WINDOWS))])
     return rows
 
 
 def revenue(row: list, d_end: date, days: int) -> float:
-    cols = [col_for_date(d_end - timedelta(i)) - 1 for i in range(days) if (d_end - timedelta(i)).year == d_end.year]
+    cols = [col_for_date(d_end - timedelta(i)) - 1 for i in range(days)]  # на межі років — грудневі колонки тієї ж вкладки
     return sum(float(row[c]) for c in cols if c < len(row) and isinstance(row[c], (int, float)))
 
 
